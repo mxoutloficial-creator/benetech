@@ -28,6 +28,8 @@ const STATUS_COLORS = {
   'Pendente': 'bg-amber-950 text-amber-300 border-amber-700'
 };
 
+const DEFAULT_STATUS_COLOR = 'bg-slate-800 text-slate-200 border-slate-600';
+
 document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
   weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
 });
@@ -44,9 +46,26 @@ function normalizeText(value) {
     .toLowerCase();
 }
 
+function isInExecutionStatus(status) {
+  return normalizeText(status) === 'em execucao';
+}
+
+function getStatusColorClass(status) {
+  if (STATUS_COLORS[status]) return STATUS_COLORS[status];
+
+  const norm = normalizeText(status);
+  if (norm === 'em execucao') return STATUS_COLORS['Em Execução'];
+  if (norm === 'concluida') return STATUS_COLORS['Concluída'];
+  if (norm === 'aguardando') return STATUS_COLORS['Aguardando'];
+  if (norm === 'pendente') return STATUS_COLORS['Pendente'];
+  if (norm === 'entregue') return STATUS_COLORS['Entregue'];
+
+  return DEFAULT_STATUS_COLOR;
+}
+
 function getOperationalAllowedStatuses(currentStatus) {
-  if (currentStatus === 'Em Execução') {
-    return ['Em Execução', 'Concluída', 'Entregue'];
+  if (isInExecutionStatus(currentStatus)) {
+    return [currentStatus, 'Concluída', 'Entregue'];
   }
   return [currentStatus];
 }
@@ -139,7 +158,8 @@ async function render() {
 
     const opCardsHtml = roleOrders.map(os => {
       const allowedStatuses = getOperationalAllowedStatuses(os.status);
-      const canChangeStatus = os.status === 'Em Execução';
+      const canChangeStatus = isInExecutionStatus(os.status);
+      const statusColorClass = getStatusColorClass(os.status);
 
       return `
         <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
@@ -156,7 +176,7 @@ async function render() {
           <div class="space-y-2 pt-2 border-t border-slate-800">
             <label for="status-${os.id}" class="block text-xs text-slate-400">Status da OS</label>
             <select id="status-${os.id}" ${canChangeStatus ? '' : 'disabled'}
-              class="w-full text-xs font-medium px-3 py-2 rounded-lg border ${STATUS_COLORS[os.status]} focus:outline-none ${canChangeStatus ? '' : 'opacity-70 cursor-not-allowed'}">
+              class="w-full text-xs font-medium px-3 py-2 rounded-lg border ${statusColorClass} focus:outline-none ${canChangeStatus ? '' : 'opacity-70 cursor-not-allowed'}">
               ${allowedStatuses.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
             </select>
 
@@ -190,9 +210,9 @@ async function render() {
   const statusFilter = filterStatus.value;
 
   document.getElementById('kpi-total').textContent = allOrders.length;
-  document.getElementById('kpi-running').textContent = allOrders.filter(o => o.status === 'Em Execução').length;
-  document.getElementById('kpi-done').textContent = allOrders.filter(o => o.status === 'Concluída').length;
-  document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['Pendente', 'Aguardando'].includes(o.status)).length;
+  document.getElementById('kpi-running').textContent = allOrders.filter(o => isInExecutionStatus(o.status)).length;
+  document.getElementById('kpi-done').textContent = allOrders.filter(o => normalizeText(o.status) === 'concluida').length;
+  document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(o.status))).length;
 
   const filtered = allOrders.filter(os => {
     const matchTerm = normalizeText(os.number).includes(term) ||
@@ -203,47 +223,53 @@ async function render() {
     return matchTerm && matchStatus;
   });
 
-  tableBody.innerHTML = filtered.map(os => `
-    <tr class="hover:bg-slate-800/40 transition">
-      <td class="p-3 font-bold text-amber-400">${os.number}</td>
-      <td class="p-3 font-medium">${os.team}</td>
-      <td class="p-3 text-xs text-slate-400">${os.priority}</td>
-      <td class="p-3 text-slate-300">
-        <div>${os.desc || '-'}</div>
-        ${os.executionNote ? `<div class="text-xs text-amber-300/90 mt-1">Info: ${os.executionNote}</div>` : ''}
-      </td>
-      <td class="p-3">
-        <select onchange="handleStatusChange('${os.id}', this.value)"
-          class="text-xs font-medium px-2.5 py-1 rounded-lg border ${STATUS_COLORS[os.status]} focus:outline-none">
-          ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-        </select>
-      </td>
-      <td class="p-3 text-right">
-        <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
-      </td>
-    </tr>
-  `).join('');
+  tableBody.innerHTML = filtered.map(os => {
+    const statusColorClass = getStatusColorClass(os.status);
+    return `
+      <tr class="hover:bg-slate-800/40 transition">
+        <td class="p-3 font-bold text-amber-400">${os.number}</td>
+        <td class="p-3 font-medium">${os.team}</td>
+        <td class="p-3 text-xs text-slate-400">${os.priority}</td>
+        <td class="p-3 text-slate-300">
+          <div>${os.desc || '-'}</div>
+          ${os.executionNote ? `<div class="text-xs text-amber-300/90 mt-1">Info: ${os.executionNote}</div>` : ''}
+        </td>
+        <td class="p-3">
+          <select onchange="handleStatusChange('${os.id}', this.value)"
+            class="text-xs font-medium px-2.5 py-1 rounded-lg border ${statusColorClass} focus:outline-none">
+            ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+          </select>
+        </td>
+        <td class="p-3 text-right">
+          <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
 
-  cardsContainer.innerHTML = filtered.map(os => `
-    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
-      <div class="flex justify-between items-start">
-        <div>
-          <span class="text-sm font-bold text-amber-400">${os.number}</span>
-          <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
-          <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+  cardsContainer.innerHTML = filtered.map(os => {
+    const statusColorClass = getStatusColorClass(os.status);
+    return `
+      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+        <div class="flex justify-between items-start">
+          <div>
+            <span class="text-sm font-bold text-amber-400">${os.number}</span>
+            <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
+            <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+          </div>
+          <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
         </div>
-        <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+        ${os.desc ? `<p class="text-xs text-slate-300">${os.desc}</p>` : ''}
+        ${os.executionNote ? `<p class="text-xs text-amber-300/90">Info do responsável: ${os.executionNote}</p>` : ''}
+        <div class="flex items-center justify-end pt-2 border-t border-slate-800">
+          <select onchange="handleStatusChange('${os.id}', this.value)"
+            class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
+            ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+          </select>
+        </div>
       </div>
-      ${os.desc ? `<p class="text-xs text-slate-300">${os.desc}</p>` : ''}
-      ${os.executionNote ? `<p class="text-xs text-amber-300/90">Info do responsável: ${os.executionNote}</p>` : ''}
-      <div class="flex items-center justify-end pt-2 border-t border-slate-800">
-        <select onchange="handleStatusChange('${os.id}', this.value)"
-          class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${STATUS_COLORS[os.status]}">
-          ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-        </select>
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 form.addEventListener('submit', async (e) => {
@@ -328,8 +354,8 @@ window.handleDelete = async (id) => {
 btnWhatsapp.addEventListener('click', async () => {
   if (!AuthService.isAdmin()) return;
   const orders = await StorageService.getAll();
-  const done = orders.filter(o => o.status === 'Concluída').length;
-  const pending = orders.filter(o => o.status !== 'Concluída');
+  const done = orders.filter(o => normalizeText(o.status) === 'concluida').length;
+  const pending = orders.filter(o => normalizeText(o.status) !== 'concluida');
 
   let msg = `*RESUMO OPERACIONAL DE OS (${new Date().toLocaleDateString('pt-BR')})*\n`;
   msg += `Total: ${orders.length} | Concluídas: ${done} | Em aberto: ${pending.length}\n\n`;
