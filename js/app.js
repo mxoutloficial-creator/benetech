@@ -1,0 +1,366 @@
+const loginView = document.getElementById('login-view');
+const appView = document.getElementById('app-view');
+const loginForm = document.getElementById('login-form');
+const loginError = document.getElementById('login-error');
+const loggedUserEl = document.getElementById('logged-user');
+const btnLogout = document.getElementById('btn-logout');
+
+const kpisSection = document.getElementById('kpis-section');
+const filtersSection = document.getElementById('filters-section');
+const createSection = document.getElementById('os-create-section');
+const btnWhatsapp = document.getElementById('btn-whatsapp');
+const btnCsv = document.getElementById('btn-csv');
+const thAction = document.getElementById('th-action');
+
+const form = document.getElementById('os-form');
+const tableBody = document.getElementById('os-table-body');
+const cardsContainer = document.getElementById('os-cards-container');
+const searchInput = document.getElementById('search-input');
+const filterStatus = document.getElementById('filter-status');
+
+const STATUS_OPTIONS = ['Entregue', 'Em Execução', 'Aguardando', 'Concluída', 'Pendente'];
+
+const STATUS_COLORS = {
+  'Entregue': 'bg-slate-800 text-slate-200 border-slate-600',
+  'Em Execução': 'bg-blue-950 text-blue-300 border-blue-700',
+  'Aguardando': 'bg-purple-950 text-purple-300 border-purple-700',
+  'Concluída': 'bg-emerald-950 text-emerald-300 border-emerald-700',
+  'Pendente': 'bg-amber-950 text-amber-300 border-amber-700'
+};
+
+document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
+  weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
+});
+
+function escapeAttr(str) {
+  return String(str || '').replace(/"/g, '&quot;');
+}
+
+function normalizeText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function getOperationalAllowedStatuses(currentStatus) {
+  if (currentStatus === 'Em Execução') {
+    return ['Em Execução', 'Concluída', 'Entregue'];
+  }
+  return [currentStatus];
+}
+
+async function syncAuthView() {
+  const user = AuthService.getUser();
+  if (user) {
+    loginView.classList.add('hidden');
+    appView.classList.remove('hidden');
+
+    const isAdmin = AuthService.isAdmin();
+    loggedUserEl.textContent = isAdmin
+      ? `Gestão: ${user.name}`
+      : `Responsável: ${user.name}`;
+
+    // Apenas Aryane vê KPIs, filtros, entrega de OS, WhatsApp, CSV e coluna de ação
+    if (kpisSection) kpisSection.classList.toggle('hidden', !isAdmin);
+    if (filtersSection) filtersSection.classList.toggle('hidden', !isAdmin);
+    if (createSection) createSection.classList.toggle('hidden', !isAdmin);
+    if (btnWhatsapp) btnWhatsapp.classList.toggle('hidden', !isAdmin);
+    if (btnCsv) btnCsv.classList.toggle('hidden', !isAdmin);
+    if (thAction) thAction.classList.toggle('hidden', !isAdmin);
+
+    await render();
+  } else {
+    appView.classList.add('hidden');
+    loginView.classList.remove('hidden');
+    loginError.classList.add('hidden');
+    document.getElementById('username').focus();
+  }
+}
+
+loginForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const userInput = document.getElementById('username').value.trim();
+  const passInput = document.getElementById('password').value;
+  const respInput = document.getElementById('responsible-name')
+    ? document.getElementById('responsible-name').value.trim()
+    : '';
+
+  const result = AuthService.login(userInput, passInput, respInput);
+
+  if (result && result.ok) {
+    loginForm.reset();
+    loginError.classList.add('hidden');
+    await syncAuthView();
+  } else {
+    loginError.textContent = (result && result.error) || 'Usuário ou senha incorretos.';
+    loginError.classList.remove('hidden');
+  }
+});
+
+btnLogout.addEventListener('click', () => {
+  AuthService.logout();
+  syncAuthView();
+});
+
+function getOrdersByRole(allOrders) {
+  const user = AuthService.getUser();
+  if (!user) return [];
+  if (AuthService.isAdmin()) return allOrders;
+
+  const target = normalizeText(user.name);
+  return allOrders.filter(os => os.team && normalizeText(os.team).includes(target));
+}
+
+async function render() {
+  const user = AuthService.getUser();
+  if (!user) return;
+
+  const isAdmin = AuthService.isAdmin();
+  const allOrders = await StorageService.getAll();
+  const roleOrders = getOrdersByRole(allOrders);
+
+  const uniqueTeams = [...new Set(allOrders.map(o => o.team))];
+  document.getElementById('teams-list').innerHTML = uniqueTeams.map(t => `<option value="${escapeAttr(t)}">`).join('');
+
+  // Visão exclusiva do Operacional: sem KPIs e sem filtros; apenas OS do responsável
+  if (!isAdmin) {
+    if (roleOrders.length === 0) {
+      const emptyHtml = `
+        <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl text-center text-sm text-slate-400">
+          Nenhuma OS vinculada a <strong class="text-amber-400">${user.name}</strong> no momento.
+        </div>
+      `;
+      tableBody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">Nenhuma OS vinculada a <strong>${user.name}</strong>.</td></tr>`;
+      cardsContainer.innerHTML = emptyHtml;
+      return;
+    }
+
+    const opCardsHtml = roleOrders.map(os => {
+      const allowedStatuses = getOperationalAllowedStatuses(os.status);
+      const canChangeStatus = os.status === 'Em Execução';
+
+      return `
+        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+          <div class="flex justify-between items-start">
+            <div>
+              <span class="text-sm font-bold text-amber-400">OS ${os.number}</span>
+              <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
+              <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+            </div>
+          </div>
+
+          ${os.desc ? `<p class="text-xs text-slate-300">Descrição: ${os.desc}</p>` : ''}
+
+          <div class="space-y-2 pt-2 border-t border-slate-800">
+            <label for="status-${os.id}" class="block text-xs text-slate-400">Status da OS</label>
+            <select id="status-${os.id}" ${canChangeStatus ? '' : 'disabled'}
+              class="w-full text-xs font-medium px-3 py-2 rounded-lg border ${STATUS_COLORS[os.status]} focus:outline-none ${canChangeStatus ? '' : 'opacity-70 cursor-not-allowed'}">
+              ${allowedStatuses.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+            </select>
+
+            <label for="note-${os.id}" class="block text-xs text-slate-400 pt-1">Informações da Atividade</label>
+            <input type="text" id="note-${os.id}" value="${escapeAttr(os.executionNote || '')}"
+              placeholder="Ex: em andamento, aguardando material, concluído..."
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+
+            <button type="button" onclick="handleExecutionSave('${os.id}')"
+              class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-2 rounded-lg text-xs transition cursor-pointer">
+              Salvar Informações
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    cardsContainer.innerHTML = opCardsHtml;
+    tableBody.innerHTML = `
+      <tr>
+        <td colspan="5" class="p-4">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${opCardsHtml}</div>
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  // Visão da Aryane (Admin): KPIs + filtros + tabela/cards completos
+  const term = normalizeText(searchInput.value);
+  const statusFilter = filterStatus.value;
+
+  document.getElementById('kpi-total').textContent = allOrders.length;
+  document.getElementById('kpi-running').textContent = allOrders.filter(o => o.status === 'Em Execução').length;
+  document.getElementById('kpi-done').textContent = allOrders.filter(o => o.status === 'Concluída').length;
+  document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['Pendente', 'Aguardando'].includes(o.status)).length;
+
+  const filtered = allOrders.filter(os => {
+    const matchTerm = normalizeText(os.number).includes(term) ||
+                      normalizeText(os.team).includes(term) ||
+                      normalizeText(os.desc).includes(term) ||
+                      normalizeText(os.executionNote).includes(term);
+    const matchStatus = statusFilter === 'ALL' || os.status === statusFilter;
+    return matchTerm && matchStatus;
+  });
+
+  tableBody.innerHTML = filtered.map(os => `
+    <tr class="hover:bg-slate-800/40 transition">
+      <td class="p-3 font-bold text-amber-400">${os.number}</td>
+      <td class="p-3 font-medium">${os.team}</td>
+      <td class="p-3 text-xs text-slate-400">${os.priority}</td>
+      <td class="p-3 text-slate-300">
+        <div>${os.desc || '-'}</div>
+        ${os.executionNote ? `<div class="text-xs text-amber-300/90 mt-1">Info: ${os.executionNote}</div>` : ''}
+      </td>
+      <td class="p-3">
+        <select onchange="handleStatusChange('${os.id}', this.value)"
+          class="text-xs font-medium px-2.5 py-1 rounded-lg border ${STATUS_COLORS[os.status]} focus:outline-none">
+          ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+        </select>
+      </td>
+      <td class="p-3 text-right">
+        <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+      </td>
+    </tr>
+  `).join('');
+
+  cardsContainer.innerHTML = filtered.map(os => `
+    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+      <div class="flex justify-between items-start">
+        <div>
+          <span class="text-sm font-bold text-amber-400">${os.number}</span>
+          <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
+          <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+        </div>
+        <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+      </div>
+      ${os.desc ? `<p class="text-xs text-slate-300">${os.desc}</p>` : ''}
+      ${os.executionNote ? `<p class="text-xs text-amber-300/90">Info do responsável: ${os.executionNote}</p>` : ''}
+      <div class="flex items-center justify-end pt-2 border-t border-slate-800">
+        <select onchange="handleStatusChange('${os.id}', this.value)"
+          class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${STATUS_COLORS[os.status]}">
+          ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+  `).join('');
+}
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!AuthService.isAdmin()) return;
+
+  const numberInput = document.getElementById('os-number');
+  const teamInput = document.getElementById('os-team');
+  const priorityInput = document.getElementById('os-priority');
+  const descInput = document.getElementById('os-desc');
+
+  try {
+    await StorageService.add({
+      id: crypto.randomUUID(),
+      number: numberInput.value.trim(),
+      team: teamInput.value.trim(),
+      priority: priorityInput.value,
+      desc: descInput.value.trim(),
+      status: 'Entregue',
+      executionNote: ''
+    });
+
+    numberInput.value = '';
+    descInput.value = '';
+    numberInput.focus();
+    await render();
+  } catch (err) {
+    console.error(err);
+    alert('Erro ao salvar OS no banco de dados.');
+  }
+});
+
+window.handleExecutionSave = async (id) => {
+  const allOrders = await StorageService.getAll();
+  const currentOs = allOrders.find(o => o.id === id);
+  if (!currentOs) return;
+
+  const statusEl = document.getElementById(`status-${id}`);
+  const noteEl = document.getElementById(`note-${id}`);
+
+  const requestedStatus = statusEl ? statusEl.value : currentOs.status;
+  const allowedStatuses = getOperationalAllowedStatuses(currentOs.status);
+  const finalStatus = allowedStatuses.includes(requestedStatus) ? requestedStatus : currentOs.status;
+
+  try {
+    await StorageService.updateExecution(id, {
+      status: finalStatus,
+      executionNote: noteEl ? noteEl.value.trim() : ''
+    });
+
+    await render();
+    alert('Informações salvas!');
+  } catch (err) {
+    console.error(err);
+    alert('Erro ao salvar informações.');
+  }
+};
+
+window.handleStatusChange = async (id, status) => {
+  try {
+    await StorageService.updateStatus(id, status);
+    await render();
+  } catch (err) {
+    console.error(err);
+    alert('Erro ao atualizar status.');
+  }
+};
+
+window.handleDelete = async (id) => {
+  if (!AuthService.isAdmin()) return;
+  if (confirm('Remover esta OS do controle?')) {
+    try {
+      await StorageService.remove(id);
+      await render();
+    } catch (err) {
+      console.error(err);
+      alert('Erro ao remover OS.');
+    }
+  }
+};
+
+btnWhatsapp.addEventListener('click', async () => {
+  if (!AuthService.isAdmin()) return;
+  const orders = await StorageService.getAll();
+  const done = orders.filter(o => o.status === 'Concluída').length;
+  const pending = orders.filter(o => o.status !== 'Concluída');
+
+  let msg = `*RESUMO OPERACIONAL DE OS (${new Date().toLocaleDateString('pt-BR')})*\n`;
+  msg += `Total: ${orders.length} | Concluídas: ${done} | Em aberto: ${pending.length}\n\n`;
+
+  if (pending.length > 0) {
+    msg += `*Acompanhamento / Pendências:*\n`;
+    pending.forEach(o => {
+      const extra = o.executionNote ? ` — _${o.executionNote}_` : '';
+      msg += `- *${o.number}* (${o.team}): ${o.status}${extra}\n`;
+    });
+  }
+
+  navigator.clipboard.writeText(msg);
+  alert('Resumo copiado! Agora é só colar no WhatsApp.');
+});
+
+btnCsv.addEventListener('click', async () => {
+  if (!AuthService.isAdmin()) return;
+  const orders = await StorageService.getAll();
+  const header = 'OS;Responsavel;Tipo;Descricao;Status;Info_Responsavel\n';
+  const rows = orders.map(o =>
+    `${o.number};${o.team};${o.priority};${o.desc || ''};${o.status};${o.executionNote || ''}`
+  ).join('\n');
+  const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `controle_os_${new Date().toISOString().slice(0,10)}.csv`;
+  link.click();
+});
+
+searchInput.addEventListener('input', () => render());
+filterStatus.addEventListener('change', () => render());
+
+syncAuthView();

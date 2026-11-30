@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Controle Operacional de OS</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
+
+  <!-- TELA DE LOGIN (visível quando não está autenticado) -->
+  <section id="login-view" class="min-h-screen flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
+      <div class="text-center space-y-1">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 font-bold text-xl mb-2">
+          OS
+        </div>
+        <h1 class="text-xl font-bold tracking-tight text-slate-100">Controle Operacional</h1>
+        <p class="text-xs text-slate-400">Entre para gerenciar as ordens de serviço</p>
+      </div>
+
+      <div id="login-error" class="hidden bg-red-950/60 border border-red-800 text-red-300 text-xs px-3 py-2.5 rounded-lg text-center">
+        Usuário ou senha incorretos.
+      </div>
+
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label for="username" class="block text-xs font-medium text-slate-400 mb-1.5">Usuário</label>
+          <input type="text" id="username" required autocomplete="username" placeholder="aryane ou operacional"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400 transition" />
+        </div>
+
+        <div>
+          <label for="password" class="block text-xs font-medium text-slate-400 mb-1.5">Senha</label>
+          <input type="password" id="password" required autocomplete="current-password" placeholder="••••••"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400 transition" />
+        </div>
+
+        <div>
+          <label for="responsible-name" class="block text-xs font-medium text-slate-400 mb-1.5">
+            Seu Nome / Responsável <span class="text-slate-500">(obrigatório para operacional)</span>
+          </label>
+          <input type="text" id="responsible-name" placeholder="Ex: João Silva ou Equipe A"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400 transition" />
+        </div>
+
+        <button type="submit"
+          class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-2.5 rounded-lg text-sm transition cursor-pointer">
+          Entrar
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- PAINEL OPERACIONAL (visível após login) -->
+  <div id="app-view" class="hidden min-h-screen">
+    <header class="bg-slate-900 border-b border-slate-800 sticky top-0 z-20">
+      <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-lg font-bold tracking-tight text-amber-400">CONTROLE DE OS • OPERACIONAL</h1>
+          <p id="current-date" class="text-xs text-slate-400"></p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="logged-user" class="text-xs text-slate-400 mr-1"></span>
+          <button id="btn-whatsapp" type="button"
+            class="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 rounded-lg transition cursor-pointer">
+            Resumo WhatsApp
+          </button>
+          <button id="btn-csv" type="button"
+            class="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition cursor-pointer">
+            Exportar CSV
+          </button>
+          <button id="btn-logout" type="button"
+            class="px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-red-950/50 border border-slate-800 rounded-lg transition cursor-pointer">
+            Sair
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+
+      <!-- KPIs -->
+      <section id="kpis-section" class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+          <span class="text-xs text-slate-400">Total Entregue</span>
+          <p id="kpi-total" class="text-2xl font-bold mt-1">0</p>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+          <span class="text-xs text-blue-400">Em Execução</span>
+          <p id="kpi-running" class="text-2xl font-bold mt-1 text-blue-400">0</p>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+          <span class="text-xs text-emerald-400">Concluídas</span>
+          <p id="kpi-done" class="text-2xl font-bold mt-1 text-emerald-400">0</p>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+          <span class="text-xs text-amber-400">Pendentes / Travadas</span>
+          <p id="kpi-pending" class="text-2xl font-bold mt-1 text-amber-400">0</p>
+        </div>
+      </section>
+
+      <!-- Formulário de Entrega Rápida -->
+      <section id="os-create-section" class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+        <form id="os-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <input type="text" id="os-number" placeholder="Nº da OS (ex: 1045)" required
+            class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+
+          <input type="text" id="os-team" placeholder="Responsável / Equipe" required list="teams-list"
+            class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+          <datalist id="teams-list"></datalist>
+
+          <select id="os-priority"
+            class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400">
+            <option value="Rotina">Rotina</option>
+            <option value="Preventiva">Preventiva</option>
+            <option value="Corretiva">Corretiva</option>
+            <option value="Urgente">Urgente</option>
+          </select>
+
+          <input type="text" id="os-desc" placeholder="Resumo rápido (opcional)"
+            class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+
+          <button type="submit"
+            class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg px-4 py-2 text-sm transition cursor-pointer">
+            + Entregar OS
+          </button>
+        </form>
+      </section>
+
+      <!-- Filtros -->
+      <section id="filters-section" class="flex flex-col sm:flex-row gap-3 justify-between">
+        <input type="text" id="search-input" placeholder="Buscar por OS, equipe ou serviço..."
+          class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-sm w-full sm:w-80 focus:outline-none focus:border-amber-400" />
+
+        <select id="filter-status"
+          class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400">
+          <option value="ALL">Todos os Status</option>
+          <option value="Entregue">Entregue</option>
+          <option value="Em Execução">Em Execução</option>
+          <option value="Aguardando">Aguardando Material/Liberação</option>
+          <option value="Concluída">Concluída</option>
+          <option value="Pendente">Pendente</option>
+        </select>
+      </section>
+
+      <!-- Lista Desktop (Tabela) -->
+      <section class="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-xs uppercase text-slate-400 bg-slate-900/50">
+              <th class="p-3">OS</th>
+              <th class="p-3">Responsável / Equipe</th>
+              <th class="p-3">Tipo</th>
+              <th class="p-3">Descrição</th>
+              <th class="p-3">Status</th>
+              <th id="th-action" class="p-3 text-right">Ação</th>
+            </tr>
+          </thead>
+          <tbody id="os-table-body" class="divide-y divide-slate-800 text-sm"></tbody>
+        </table>
+      </section>
+
+      <!-- Lista Mobile (Cards) -->
+      <section id="os-cards-container" class="md:hidden space-y-3"></section>
+
+    </main>
+  </div>
+
+ <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="js/auth.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
