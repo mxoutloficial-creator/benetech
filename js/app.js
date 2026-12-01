@@ -33,6 +33,9 @@ const STATUS_COLORS = {
 
 const DEFAULT_STATUS_COLOR = 'bg-slate-800 text-slate-200 border-slate-600';
 
+const REMINDER_HOUR = 15;
+const REMINDER_MINUTE = 0;
+
 let loadingCount = 0;
 
 function showLoading(message = 'Carregando sistema...') {
@@ -132,6 +135,11 @@ function isInExecutionStatus(status) {
   return normalizeText(status) === 'em execucao';
 }
 
+function isDeliveredOrDoneStatus(status) {
+  const norm = normalizeText(status);
+  return norm === 'concluida' || norm === 'entregue';
+}
+
 function getStatusColorClass(status) {
   if (STATUS_COLORS[status]) return STATUS_COLORS[status];
 
@@ -150,6 +158,138 @@ function getOperationalAllowedStatuses(currentStatus) {
     return [currentStatus, 'Concluída', 'Entregue'];
   }
   return [currentStatus];
+}
+
+function getTodayReminderKey() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `os_15h_sent_${y}-${m}-${d}`;
+}
+
+function showInAppNotice(title, body, isCongrats = false) {
+  let banner = document.getElementById('reminder-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'reminder-banner';
+    document.body.appendChild(banner);
+  }
+
+  banner.className = isCongrats
+    ? 'fixed bottom-4 right-4 z-40 max-w-sm w-[calc(100%-2rem)] rounded-xl border border-emerald-700 bg-emerald-950/95 text-emerald-100 p-4 shadow-2xl space-y-1'
+    : 'fixed bottom-4 right-4 z-40 max-w-sm w-[calc(100%-2rem)] rounded-xl border border-amber-700 bg-slate-900/95 text-slate-100 p-4 shadow-2xl space-y-1';
+
+  banner.innerHTML = `
+    <div class="flex items-start justify-between gap-2">
+      <strong class="text-xs font-bold uppercase tracking-wider ${isCongrats ? 'text-emerald-300' : 'text-amber-400'}">${title}</strong>
+      <button type="button" onclick="this.closest('#reminder-banner').remove()" class="text-xs opacity-70 hover:opacity-100 cursor-pointer">✕</button>
+    </div>
+    <p class="text-xs leading-relaxed">${body}</p>
+  `;
+}
+
+async function sendSystemNotification(title, body, isCongrats = false) {
+  showInAppNotice(title, body, isCongrats);
+
+  if (!('Notification' in window)) return;
+
+  if (Notification.permission === 'default') {
+    await Notification.requestPermission();
+  }
+
+  if (Notification.permission === 'granted') {
+    new Notification(title, {
+      body,
+      tag: `os-15h-${title}`
+    });
+  }
+}
+
+async function runFifteenHourNotices() {
+  const user = AuthService.getUser();
+  if (!user) return;
+
+  const reminderKey = getTodayReminderKey();
+  if (localStorage.getItem(reminderKey) === 'true') return;
+
+  const allOrders = await StorageService.getAll();
+  const isAdmin = AuthService.isAdmin();
+
+  if (!isAdmin) {
+    const myOrders = getOrdersByRole(allOrders);
+    if (myOrders.length === 0) return;
+
+    const pendingMine = myOrders.filter(os => !isDeliveredOrDoneStatus(os.status));
+    const doneMine = myOrders.filter(os => isDeliveredOrDoneStatus(os.status));
+
+    localStorage.setItem(reminderKey, 'true');
+
+    if (pendingMine.length > 0) {
+      const osList = pendingMine.map(o => `OS ${o.number}`).join(', ');
+      await sendSystemNotification(
+        'Aviso das 15h • Entrega de OS',
+        `${user.name}, você ainda tem pendência na(s) ${osList}. Faça a entrega/atualização!`,
+        false
+      );
+    } else if (doneMine.length > 0) {
+      await sendSystemNotification(
+        'Parabéns • OS Entregues!',
+        `Parabéns, ${user.name}! Todas as suas OS foram entregues/concluídas.`,
+        true
+      );
+    }
+    return;
+  }
+
+  const byPerson = allOrders.reduce((acc, os) => {
+    const person = (os.team || 'Sem responsável').trim();
+    if (!acc[person]) acc[person] = { pending: [], done: [] };
+    if (isDeliveredOrDoneStatus(os.status)) {
+      acc[person].done.push(os);
+    } else {
+      acc[person].pending.push(os);
+    }
+    return acc;
+  }, {});
+
+  const pendingPeople = [];
+  const congratsPeople = [];
+
+  Object.entries(byPerson).forEach(([person, group]) => {
+    if (group.pending.length > 0) {
+      pendingPeople.push(`${person} (${group.pending.map(o => o.number).join(', ')})`);
+    } else if (group.done.length > 0) {
+      congratsPeople.push(person);
+    }
+  });
+
+  localStorage.setItem(reminderKey, 'true');
+
+  if (pendingPeople.length > 0) {
+    await sendSystemNotification(
+      'Aviso das 15h • Pendentes de Entrega',
+      `Ainda não entregaram: ${pendingPeople.join(' | ')}.`,
+      false
+    );
+  }
+
+  if (congratsPeople.length > 0) {
+    await sendSystemNotification(
+      'Parabéns • Entregas Concluídas',
+      `Parabéns para: ${congratsPeople.join(', ')}!`,
+      true
+    );
+  }
+}
+
+function startFifteenHourScheduler() {
+  setInterval(() => {
+    const now = new Date();
+    if (now.getHours() === REMINDER_HOUR && now.getMinutes() === REMINDER_MINUTE) {
+      runFifteenHourNotices();
+    }
+  }, 30000);
 }
 
 async function syncAuthView() {
@@ -177,6 +317,14 @@ async function syncAuthView() {
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
     loginError.classList.add('hidden');
+
+    const loginCard = loginView.querySelector('.login-enter');
+    if (loginCard) {
+      loginCard.classList.remove('login-enter');
+      void loginCard.offsetWidth;
+      loginCard.classList.add('login-enter');
+    }
+
     document.getElementById('username').focus();
   }
 }
@@ -603,6 +751,7 @@ async function initApp() {
   const minSplashTime = new Promise(resolve => setTimeout(resolve, 1200));
   try {
     await Promise.all([syncAuthView(), minSplashTime]);
+    startFifteenHourScheduler();
   } finally {
     hideLoading(true);
   }
