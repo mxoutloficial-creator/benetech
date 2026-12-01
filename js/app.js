@@ -89,7 +89,8 @@ async function syncAuthView() {
     if (btnCsv) btnCsv.classList.toggle('hidden', !isAdmin);
     if (thAction) thAction.classList.toggle('hidden', !isAdmin);
 
-    await render();
+    await renderNow();
+    subscribeRealtimeUpdates();
   } else {
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
@@ -132,7 +133,7 @@ function getOrdersByRole(allOrders) {
   return allOrders.filter(os => os.team && normalizeText(os.team).includes(target));
 }
 
-async function render() {
+async function renderNow() {
   const user = AuthService.getUser();
   if (!user) return;
 
@@ -272,6 +273,33 @@ async function render() {
   }).join('');
 }
 
+let isRendering = false;
+let pendingRender = false;
+
+async function render({ force = false } = {}) {
+  if (isRendering) {
+    pendingRender = true;
+    return;
+  }
+
+  const activeTag = document.activeElement ? document.activeElement.tagName : '';
+  if (!force && (activeTag === 'INPUT' || activeTag === 'TEXTAREA')) {
+    pendingRender = true;
+    return;
+  }
+
+  isRendering = true;
+  try {
+    await renderNow();
+  } finally {
+    isRendering = false;
+    if (pendingRender) {
+      pendingRender = false;
+      setTimeout(() => render(), 200);
+    }
+  }
+}
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!AuthService.isAdmin()) return;
@@ -295,7 +323,7 @@ form.addEventListener('submit', async (e) => {
     numberInput.value = '';
     descInput.value = '';
     numberInput.focus();
-    await render();
+    await render({ force: true });
   } catch (err) {
     console.error(err);
     alert('Erro ao salvar OS no banco de dados.');
@@ -320,7 +348,7 @@ window.handleExecutionSave = async (id) => {
       executionNote: noteEl ? noteEl.value.trim() : ''
     });
 
-    await render();
+    await render({ force: true });
     alert('Informações salvas!');
   } catch (err) {
     console.error(err);
@@ -331,7 +359,7 @@ window.handleExecutionSave = async (id) => {
 window.handleStatusChange = async (id, status) => {
   try {
     await StorageService.updateStatus(id, status);
-    await render();
+    await render({ force: true });
   } catch (err) {
     console.error(err);
     alert('Erro ao atualizar status.');
@@ -343,7 +371,7 @@ window.handleDelete = async (id) => {
   if (confirm('Remover esta OS do controle?')) {
     try {
       await StorageService.remove(id);
-      await render();
+      await render({ force: true });
     } catch (err) {
       console.error(err);
       alert('Erro ao remover OS.');
@@ -357,19 +385,48 @@ btnWhatsapp.addEventListener('click', async () => {
   const done = orders.filter(o => normalizeText(o.status) === 'concluida').length;
   const pending = orders.filter(o => normalizeText(o.status) !== 'concluida');
 
+  const notDeliveredByPerson = pending.reduce((acc, os) => {
+    const person = (os.team || 'Sem responsável').trim();
+    if (!acc[person]) acc[person] = [];
+    acc[person].push(os);
+    return acc;
+  }, {});
+
   let msg = `*RESUMO OPERACIONAL DE OS (${new Date().toLocaleDateString('pt-BR')})*\n`;
   msg += `Total: ${orders.length} | Concluídas: ${done} | Em aberto: ${pending.length}\n\n`;
 
+  msg += `*Quem ainda não entregou / pendente de conclusão:*\n`;
+  const people = Object.keys(notDeliveredByPerson);
+
+  if (people.length === 0) {
+    msg += `- Nenhuma OS pendente de entrega/conclusão.\n`;
+  } else {
+    people.forEach(person => {
+      const items = notDeliveredByPerson[person]
+        .map(o => {
+          const note = o.executionNote ? ` (${o.executionNote})` : '';
+          return `${o.number} [${o.status}]${note}`;
+        })
+        .join(', ');
+      msg += `- *${person}*: ${items}\n`;
+    });
+  }
+
   if (pending.length > 0) {
-    msg += `*Acompanhamento / Pendências:*\n`;
+    msg += `\n*Acompanhamento / Pendências:*\n`;
     pending.forEach(o => {
       const extra = o.executionNote ? ` — _${o.executionNote}_` : '';
       msg += `- *${o.number}* (${o.team}): ${o.status}${extra}\n`;
     });
   }
 
-  navigator.clipboard.writeText(msg);
-  alert('Resumo copiado! Agora é só colar no WhatsApp.');
+  try {
+    await navigator.clipboard.writeText(msg);
+    alert('Resumo copiado! Agora é só colar no WhatsApp.');
+  } catch (err) {
+    console.error('Erro ao copiar resumo:', err);
+    alert('Não foi possível copiar automaticamente.');
+  }
 });
 
 btnCsv.addEventListener('click', async () => {
@@ -386,7 +443,35 @@ btnCsv.addEventListener('click', async () => {
   link.click();
 });
 
-searchInput.addEventListener('input', () => render());
-filterStatus.addEventListener('change', () => render());
+searchInput.addEventListener('input', () => render({ force: true }));
+searchInput.addEventListener('focusout', () => {
+  if (pendingRender) {
+    pendingRender = false;
+    render();
+  }
+});
+filterStatus.addEventListener('change', () => render({ force: true }));
+
+let realtimeChannel = null;
+
+function subscribeRealtimeUpdates() {
+  if (realtimeChannel || typeof db === 'undefined') return;
+
+  realtimeChannel = db
+    .channel('ordens_servico-realtime')
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ordens_servico'
+      },
+      async () => {
+        if (!AuthService.getUser()) return;
+        await render();
+      }
+    )
+    .subscribe();
+}
 
 syncAuthView();
