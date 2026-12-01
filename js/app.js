@@ -5,6 +5,9 @@ const loginError = document.getElementById('login-error');
 const loggedUserEl = document.getElementById('logged-user');
 const btnLogout = document.getElementById('btn-logout');
 
+const loadingOverlay = document.getElementById('loading-overlay');
+const loadingTextEl = document.getElementById('loading-text');
+
 const kpisSection = document.getElementById('kpis-section');
 const filtersSection = document.getElementById('filters-section');
 const createSection = document.getElementById('os-create-section');
@@ -30,6 +33,25 @@ const STATUS_COLORS = {
 
 const DEFAULT_STATUS_COLOR = 'bg-slate-800 text-slate-200 border-slate-600';
 
+let loadingCount = 0;
+
+function showLoading(message = 'Carregando sistema...') {
+  loadingCount += 1;
+  if (loadingTextEl && message) {
+    loadingTextEl.textContent = message;
+  }
+  if (loadingOverlay) {
+    loadingOverlay.classList.remove('hidden');
+  }
+}
+
+function hideLoading(force = false) {
+  loadingCount = force ? 0 : Math.max(0, loadingCount - 1);
+  if (loadingCount === 0 && loadingOverlay) {
+    loadingOverlay.classList.add('hidden');
+  }
+}
+
 document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
   weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
 });
@@ -44,6 +66,63 @@ function normalizeText(value) {
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase();
+}
+
+function getOrderDateValue(os) {
+  return os.createdAt || os.created_at || os.updatedAt || os.updated_at || null;
+}
+
+function getDateKey(dateStr) {
+  const d = dateStr ? new Date(dateStr) : new Date();
+  if (Number.isNaN(d.getTime())) return 'sem-data';
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatDayLabel(dateKey) {
+  if (!dateKey || dateKey === 'sem-data') return 'Sem data';
+
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+
+  const todayKey = getDateKey(today.toISOString());
+  const yesterdayKey = getDateKey(yesterday.toISOString());
+
+  const [y, m, d] = dateKey.split('-');
+  const formatted = `${d}/${m}/${y}`;
+
+  if (dateKey === todayKey) return `Hoje • ${formatted}`;
+  if (dateKey === yesterdayKey) return `Ontem • ${formatted}`;
+  return formatted;
+}
+
+function sortOrdersNewestFirst(orders) {
+  return [...orders].sort((a, b) => {
+    const timeA = new Date(getOrderDateValue(a) || 0).getTime();
+    const timeB = new Date(getOrderDateValue(b) || 0).getTime();
+    return timeB - timeA;
+  });
+}
+
+function groupOrdersByDay(orders) {
+  const sorted = sortOrdersNewestFirst(orders);
+  const groups = [];
+  const map = new Map();
+
+  sorted.forEach(os => {
+    const key = getDateKey(getOrderDateValue(os));
+    if (!map.has(key)) {
+      const group = { key, label: formatDayLabel(key), items: [] };
+      map.set(key, group);
+      groups.push(group);
+    }
+    map.get(key).items.push(os);
+  });
+
+  return groups;
 }
 
 function isInExecutionStatus(status) {
@@ -89,12 +168,18 @@ async function syncAuthView() {
     if (btnCsv) btnCsv.classList.toggle('hidden', !isAdmin);
     if (thAction) thAction.classList.toggle('hidden', !isAdmin);
 
-    await renderNow();
-    subscribeRealtimeUpdates();
+    showLoading('Sincronizando ordens de serviço...');
+    try {
+      await renderNow();
+      subscribeRealtimeUpdates();
+    } finally {
+      hideLoading();
+    }
   } else {
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
     loginError.classList.add('hidden');
+    hideLoading(true);
     document.getElementById('username').focus();
   }
 }
@@ -133,18 +218,56 @@ function getOrdersByRole(allOrders) {
   return allOrders.filter(os => os.team && normalizeText(os.team).includes(target));
 }
 
+function renderOperationalCard(os) {
+  const allowedStatuses = getOperationalAllowedStatuses(os.status);
+  const canChangeStatus = isInExecutionStatus(os.status);
+  const statusColorClass = getStatusColorClass(os.status);
+
+  return `
+    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+      <div class="flex justify-between items-start">
+        <div>
+          <span class="text-sm font-bold text-amber-400">OS ${os.number}</span>
+          <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
+          <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+        </div>
+      </div>
+
+      ${os.desc ? `<p class="text-xs text-slate-300">Descrição: ${os.desc}</p>` : ''}
+
+      <div class="space-y-2 pt-2 border-t border-slate-800">
+        <label for="status-${os.id}" class="block text-xs text-slate-400">Status da OS</label>
+        <select id="status-${os.id}" ${canChangeStatus ? '' : 'disabled'}
+          class="w-full text-xs font-medium px-3 py-2 rounded-lg border ${statusColorClass} focus:outline-none ${canChangeStatus ? '' : 'opacity-70 cursor-not-allowed'}">
+          ${allowedStatuses.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+        </select>
+
+        <label for="note-${os.id}" class="block text-xs text-slate-400 pt-1">Informações da Atividade</label>
+        <input type="text" id="note-${os.id}" value="${escapeAttr(os.executionNote || '')}"
+          placeholder="Ex: em andamento, aguardando material, concluído..."
+          class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
+
+        <button type="button" onclick="handleExecutionSave('${os.id}')"
+          class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-2 rounded-lg text-xs transition cursor-pointer">
+          Salvar Informações
+        </button>
+      </div>
+    </div>
+  `;
+}
+
 async function renderNow() {
   const user = AuthService.getUser();
   if (!user) return;
 
   const isAdmin = AuthService.isAdmin();
-  const allOrders = await StorageService.getAll();
+  const allOrders = sortOrdersNewestFirst(await StorageService.getAll());
   const roleOrders = getOrdersByRole(allOrders);
 
   const uniqueTeams = [...new Set(allOrders.map(o => o.team))];
   document.getElementById('teams-list').innerHTML = uniqueTeams.map(t => `<option value="${escapeAttr(t)}">`).join('');
 
-  // Visão exclusiva do Operacional: sem KPIs e sem filtros; apenas OS do responsável
+  // Visão exclusiva do Operacional: sem KPIs e sem filtros; apenas OS do responsável agrupadas por dia
   if (!isAdmin) {
     if (roleOrders.length === 0) {
       const emptyHtml = `
@@ -157,56 +280,32 @@ async function renderNow() {
       return;
     }
 
-    const opCardsHtml = roleOrders.map(os => {
-      const allowedStatuses = getOperationalAllowedStatuses(os.status);
-      const canChangeStatus = isInExecutionStatus(os.status);
-      const statusColorClass = getStatusColorClass(os.status);
+    const groupedRoleOrders = groupOrdersByDay(roleOrders);
 
-      return `
-        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
-          <div class="flex justify-between items-start">
-            <div>
-              <span class="text-sm font-bold text-amber-400">OS ${os.number}</span>
-              <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
-              <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
-            </div>
-          </div>
-
-          ${os.desc ? `<p class="text-xs text-slate-300">Descrição: ${os.desc}</p>` : ''}
-
-          <div class="space-y-2 pt-2 border-t border-slate-800">
-            <label for="status-${os.id}" class="block text-xs text-slate-400">Status da OS</label>
-            <select id="status-${os.id}" ${canChangeStatus ? '' : 'disabled'}
-              class="w-full text-xs font-medium px-3 py-2 rounded-lg border ${statusColorClass} focus:outline-none ${canChangeStatus ? '' : 'opacity-70 cursor-not-allowed'}">
-              ${allowedStatuses.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-            </select>
-
-            <label for="note-${os.id}" class="block text-xs text-slate-400 pt-1">Informações da Atividade</label>
-            <input type="text" id="note-${os.id}" value="${escapeAttr(os.executionNote || '')}"
-              placeholder="Ex: em andamento, aguardando material, concluído..."
-              class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
-
-            <button type="button" onclick="handleExecutionSave('${os.id}')"
-              class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-2 rounded-lg text-xs transition cursor-pointer">
-              Salvar Informações
-            </button>
-          </div>
+    const opCardsHtml = groupedRoleOrders.map(group => `
+      <div class="space-y-3">
+        <div class="flex items-center justify-between px-1 pt-1">
+          <span class="text-xs font-bold uppercase tracking-wider text-amber-400">${group.label}</span>
+          <span class="text-xs text-slate-400">${group.items.length} OS</span>
         </div>
-      `;
-    }).join('');
+        <div class="space-y-3">
+          ${group.items.map(os => renderOperationalCard(os)).join('')}
+        </div>
+      </div>
+    `).join('');
 
     cardsContainer.innerHTML = opCardsHtml;
     tableBody.innerHTML = `
       <tr>
         <td colspan="5" class="p-4">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${opCardsHtml}</div>
+          <div class="space-y-5">${opCardsHtml}</div>
         </td>
       </tr>
     `;
     return;
   }
 
-  // Visão da Aryane (Admin): KPIs + filtros + tabela/cards completos
+  // Visão da Aryane (Admin): KPIs + filtros + tabela/cards agrupados por dia (hoje acima, ontem abaixo)
   const term = normalizeText(searchInput.value);
   const statusFilter = filterStatus.value;
 
@@ -220,56 +319,81 @@ async function renderNow() {
                       normalizeText(os.team).includes(term) ||
                       normalizeText(os.desc).includes(term) ||
                       normalizeText(os.executionNote).includes(term);
-    const matchStatus = statusFilter === 'ALL' || os.status === statusFilter;
+    const matchStatus = statusFilter === 'ALL' || normalizeText(os.status) === normalizeText(statusFilter);
     return matchTerm && matchStatus;
   });
 
-  tableBody.innerHTML = filtered.map(os => {
-    const statusColorClass = getStatusColorClass(os.status);
-    return `
-      <tr class="hover:bg-slate-800/40 transition">
-        <td class="p-3 font-bold text-amber-400">${os.number}</td>
-        <td class="p-3 font-medium">${os.team}</td>
-        <td class="p-3 text-xs text-slate-400">${os.priority}</td>
-        <td class="p-3 text-slate-300">
-          <div>${os.desc || '-'}</div>
-          ${os.executionNote ? `<div class="text-xs text-amber-300/90 mt-1">Info: ${os.executionNote}</div>` : ''}
-        </td>
-        <td class="p-3">
-          <select onchange="handleStatusChange('${os.id}', this.value)"
-            class="text-xs font-medium px-2.5 py-1 rounded-lg border ${statusColorClass} focus:outline-none">
-            ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-          </select>
-        </td>
-        <td class="p-3 text-right">
-          <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+  const groupedFiltered = groupOrdersByDay(filtered);
+
+  tableBody.innerHTML = groupedFiltered.map(group => {
+    const dayHeaderRow = `
+      <tr class="bg-slate-950/90 border-y border-slate-800">
+        <td colspan="6" class="px-3 py-2 text-xs font-bold uppercase tracking-wider text-amber-400">
+          ${group.label} (${group.items.length})
         </td>
       </tr>
     `;
+
+    const rows = group.items.map(os => {
+      const statusColorClass = getStatusColorClass(os.status);
+      return `
+        <tr class="hover:bg-slate-800/40 transition">
+          <td class="p-3 font-bold text-amber-400">${os.number}</td>
+          <td class="p-3 font-medium">${os.team}</td>
+          <td class="p-3 text-xs text-slate-400">${os.priority}</td>
+          <td class="p-3 text-slate-300">
+            <div>${os.desc || '-'}</div>
+            ${os.executionNote ? `<div class="text-xs text-amber-300/90 mt-1">Info: ${os.executionNote}</div>` : ''}
+          </td>
+          <td class="p-3">
+            <select onchange="handleStatusChange('${os.id}', this.value)"
+              class="text-xs font-medium px-2.5 py-1 rounded-lg border ${statusColorClass} focus:outline-none">
+              ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+            </select>
+          </td>
+          <td class="p-3 text-right">
+            <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    return dayHeaderRow + rows;
   }).join('');
 
-  cardsContainer.innerHTML = filtered.map(os => {
-    const statusColorClass = getStatusColorClass(os.status);
-    return `
-      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
-        <div class="flex justify-between items-start">
-          <div>
-            <span class="text-sm font-bold text-amber-400">${os.number}</span>
-            <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
-            <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
-          </div>
-          <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
-        </div>
-        ${os.desc ? `<p class="text-xs text-slate-300">${os.desc}</p>` : ''}
-        ${os.executionNote ? `<p class="text-xs text-amber-300/90">Info do responsável: ${os.executionNote}</p>` : ''}
-        <div class="flex items-center justify-end pt-2 border-t border-slate-800">
-          <select onchange="handleStatusChange('${os.id}', this.value)"
-            class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
-            ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-          </select>
-        </div>
+  cardsContainer.innerHTML = groupedFiltered.map(group => {
+    const dayHeader = `
+      <div class="flex items-center justify-between px-1 pt-2">
+        <span class="text-xs font-bold uppercase tracking-wider text-amber-400">${group.label}</span>
+        <span class="text-xs text-slate-400">${group.items.length} OS</span>
       </div>
     `;
+
+    const dayCards = group.items.map(os => {
+      const statusColorClass = getStatusColorClass(os.status);
+      return `
+        <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+          <div class="flex justify-between items-start">
+            <div>
+              <span class="text-sm font-bold text-amber-400">${os.number}</span>
+              <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
+              <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+            </div>
+            <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
+          </div>
+          ${os.desc ? `<p class="text-xs text-slate-300">${os.desc}</p>` : ''}
+          ${os.executionNote ? `<p class="text-xs text-amber-300/90">Info do responsável: ${os.executionNote}</p>` : ''}
+          <div class="flex items-center justify-end pt-2 border-t border-slate-800">
+            <select onchange="handleStatusChange('${os.id}', this.value)"
+              class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
+              ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `<div class="space-y-3">${dayHeader}${dayCards}</div>`;
   }).join('');
 }
 
@@ -309,6 +433,7 @@ form.addEventListener('submit', async (e) => {
   const priorityInput = document.getElementById('os-priority');
   const descInput = document.getElementById('os-desc');
 
+  showLoading('Registrando OS...');
   try {
     await StorageService.add({
       id: crypto.randomUUID(),
@@ -317,7 +442,8 @@ form.addEventListener('submit', async (e) => {
       priority: priorityInput.value,
       desc: descInput.value.trim(),
       status: 'Entregue',
-      executionNote: ''
+      executionNote: '',
+      createdAt: new Date().toISOString()
     });
 
     numberInput.value = '';
@@ -327,6 +453,8 @@ form.addEventListener('submit', async (e) => {
   } catch (err) {
     console.error(err);
     alert('Erro ao salvar OS no banco de dados.');
+  } finally {
+    hideLoading();
   }
 });
 
@@ -340,8 +468,12 @@ window.handleExecutionSave = async (id) => {
 
   const requestedStatus = statusEl ? statusEl.value : currentOs.status;
   const allowedStatuses = getOperationalAllowedStatuses(currentOs.status);
-  const finalStatus = allowedStatuses.includes(requestedStatus) ? requestedStatus : currentOs.status;
+  const isAllowed = allowedStatuses.some(
+    st => normalizeText(st) === normalizeText(requestedStatus)
+  );
+  const finalStatus = isAllowed ? requestedStatus : currentOs.status;
 
+  showLoading('Salvando informações...');
   try {
     await StorageService.updateExecution(id, {
       status: finalStatus,
@@ -353,28 +485,36 @@ window.handleExecutionSave = async (id) => {
   } catch (err) {
     console.error(err);
     alert('Erro ao salvar informações.');
+  } finally {
+    hideLoading();
   }
 };
 
 window.handleStatusChange = async (id, status) => {
+  showLoading('Atualizando status...');
   try {
     await StorageService.updateStatus(id, status);
     await render({ force: true });
   } catch (err) {
     console.error(err);
     alert('Erro ao atualizar status.');
+  } finally {
+    hideLoading();
   }
 };
 
 window.handleDelete = async (id) => {
   if (!AuthService.isAdmin()) return;
   if (confirm('Remover esta OS do controle?')) {
+    showLoading('Removendo OS...');
     try {
       await StorageService.remove(id);
       await render({ force: true });
     } catch (err) {
       console.error(err);
       alert('Erro ao remover OS.');
+    } finally {
+      hideLoading();
     }
   }
 };
