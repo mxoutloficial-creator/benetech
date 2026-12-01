@@ -52,6 +52,9 @@ function hideLoading(force = false) {
   }
 }
 
+// Exibe a tela de carregamento já no início da aplicação
+showLoading('Iniciando BENETECH...');
+
 document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
   weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
 });
@@ -168,18 +171,12 @@ async function syncAuthView() {
     if (btnCsv) btnCsv.classList.toggle('hidden', !isAdmin);
     if (thAction) thAction.classList.toggle('hidden', !isAdmin);
 
-    showLoading('Sincronizando ordens de serviço...');
-    try {
-      await renderNow();
-      subscribeRealtimeUpdates();
-    } finally {
-      hideLoading();
-    }
+    await renderNow();
+    subscribeRealtimeUpdates();
   } else {
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
     loginError.classList.add('hidden');
-    hideLoading(true);
     document.getElementById('username').focus();
   }
 }
@@ -433,7 +430,6 @@ form.addEventListener('submit', async (e) => {
   const priorityInput = document.getElementById('os-priority');
   const descInput = document.getElementById('os-desc');
 
-  showLoading('Registrando OS...');
   try {
     await StorageService.add({
       id: crypto.randomUUID(),
@@ -453,8 +449,6 @@ form.addEventListener('submit', async (e) => {
   } catch (err) {
     console.error(err);
     alert('Erro ao salvar OS no banco de dados.');
-  } finally {
-    hideLoading();
   }
 });
 
@@ -473,7 +467,6 @@ window.handleExecutionSave = async (id) => {
   );
   const finalStatus = isAllowed ? requestedStatus : currentOs.status;
 
-  showLoading('Salvando informações...');
   try {
     await StorageService.updateExecution(id, {
       status: finalStatus,
@@ -485,36 +478,28 @@ window.handleExecutionSave = async (id) => {
   } catch (err) {
     console.error(err);
     alert('Erro ao salvar informações.');
-  } finally {
-    hideLoading();
   }
 };
 
 window.handleStatusChange = async (id, status) => {
-  showLoading('Atualizando status...');
   try {
     await StorageService.updateStatus(id, status);
     await render({ force: true });
   } catch (err) {
     console.error(err);
     alert('Erro ao atualizar status.');
-  } finally {
-    hideLoading();
   }
 };
 
 window.handleDelete = async (id) => {
   if (!AuthService.isAdmin()) return;
   if (confirm('Remover esta OS do controle?')) {
-    showLoading('Removendo OS...');
     try {
       await StorageService.remove(id);
       await render({ force: true });
     } catch (err) {
       console.error(err);
       alert('Erro ao remover OS.');
-    } finally {
-      hideLoading();
     }
   }
 };
@@ -614,4 +599,13 @@ function subscribeRealtimeUpdates() {
     .subscribe();
 }
 
-syncAuthView();
+async function initApp() {
+  const minSplashTime = new Promise(resolve => setTimeout(resolve, 1200));
+  try {
+    await Promise.all([syncAuthView(), minSplashTime]);
+  } finally {
+    hideLoading(true);
+  }
+}
+
+initApp();

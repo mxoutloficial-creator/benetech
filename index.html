@@ -6,20 +6,20 @@
   <title>Controle Operacional de OS</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/style.css" />
+  
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
 
-  <!-- TELA DE CARREGAMENTO BENETECH -->
+  <!-- TELA DE CARREGAMENTO BENETECH (visível logo no início) -->
   <div id="loading-overlay"
-    class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 backdrop-blur-md transition-opacity duration-200 hidden">
+    class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 backdrop-blur-md transition-opacity duration-200">
     <div class="flex flex-col items-center gap-4 px-4 text-center">
       <h1 class="text-3xl sm:text-4xl font-black tracking-widest select-none">
         <span class="text-blue-500">BENE</span><span class="text-white">TECH</span>
       </h1>
 
-      <div class="w-44 h-1.5 bg-slate-800 rounded-full overflow-hidden flex">
-        <div class="w-1/2 h-full bg-blue-500 animate-pulse"></div>
-        <div class="w-1/2 h-full bg-white animate-pulse"></div>
+      <div class="w-48 h-1.5 bg-slate-800 rounded-full overflow-hidden relative">
+        <div class="benetech-progress-bar h-full w-1/2 rounded-full"></div>
       </div>
 
       <p id="loading-text" class="text-xs font-medium tracking-wider uppercase text-slate-400">
