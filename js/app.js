@@ -36,6 +36,7 @@ const DEFAULT_STATUS_COLOR = 'bg-slate-800 text-slate-200 border-slate-600';
 const REMINDER_HOUR = 15;
 const REMINDER_MINUTE = 0;
 
+let quickPeriodFilter = 'ALL'; // 'ALL' | 'TODAY' | 'YESTERDAY' | 'OPEN'
 let loadingCount = 0;
 
 function showLoading(message = 'Carregando sistema...') {
@@ -53,6 +54,30 @@ function hideLoading(force = false) {
   if (loadingCount === 0 && loadingOverlay) {
     loadingOverlay.classList.add('hidden');
   }
+}
+
+function showToast(message, type = 'info') {
+  let toast = document.getElementById('app-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'app-toast';
+    document.body.appendChild(toast);
+  }
+
+  const styles = {
+    success: 'border-emerald-700 bg-emerald-950/95 text-emerald-100',
+    error: 'border-red-800 bg-red-950/95 text-red-200',
+    info: 'border-amber-600/70 bg-slate-900/95 text-slate-100'
+  };
+
+  toast.className = `fixed top-4 right-4 z-50 max-w-sm w-[calc(100%-2rem)] rounded-xl border px-4 py-3 text-xs font-medium shadow-2xl transition ${styles[type] || styles.info}`;
+  toast.textContent = message;
+  toast.classList.remove('hidden');
+
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    toast.classList.add('hidden');
+  }, 3000);
 }
 
 // Exibe a tela de carregamento já no início da aplicação
@@ -87,15 +112,21 @@ function getDateKey(dateStr) {
   return `${year}-${month}-${day}`;
 }
 
+function getTodayKey() {
+  return getDateKey(new Date().toISOString());
+}
+
+function getYesterdayKey() {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  return getDateKey(yesterday.toISOString());
+}
+
 function formatDayLabel(dateKey) {
   if (!dateKey || dateKey === 'sem-data') return 'Sem data';
 
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-
-  const todayKey = getDateKey(today.toISOString());
-  const yesterdayKey = getDateKey(yesterday.toISOString());
+  const todayKey = getTodayKey();
+  const yesterdayKey = getYesterdayKey();
 
   const [y, m, d] = dateKey.split('-');
   const formatted = `${d}/${m}/${y}`;
@@ -140,6 +171,10 @@ function isDeliveredOrDoneStatus(status) {
   return norm === 'concluida' || norm === 'entregue';
 }
 
+function isCompletedStatus(status) {
+  return normalizeText(status) === 'concluida';
+}
+
 function getStatusColorClass(status) {
   if (STATUS_COLORS[status]) return STATUS_COLORS[status];
 
@@ -160,12 +195,48 @@ function getOperationalAllowedStatuses(currentStatus) {
   return [currentStatus];
 }
 
+function ensureQuickFilterBar() {
+  if (!filtersSection || document.getElementById('quick-period-bar')) return;
+
+  const bar = document.createElement('div');
+  bar.id = 'quick-period-bar';
+  bar.className = 'flex flex-wrap items-center gap-2 pt-1';
+
+  const options = [
+    { key: 'ALL', label: 'Todas' },
+    { key: 'TODAY', label: 'Hoje' },
+    { key: 'YESTERDAY', label: 'Ontem' },
+    { key: 'OPEN', label: 'Em aberto' }
+  ];
+
+  bar.innerHTML = options.map(opt => `
+    <button type="button" data-period="${opt.key}" onclick="setQuickPeriodFilter('${opt.key}')"
+      class="quick-period-btn px-3 py-1 rounded-lg text-xs font-medium border transition cursor-pointer">
+      ${opt.label}
+    </button>
+  `).join('');
+
+  filtersSection.insertAdjacentElement('afterend', bar);
+  updateQuickFilterButtons();
+}
+
+function updateQuickFilterButtons() {
+  document.querySelectorAll('.quick-period-btn').forEach(btn => {
+    const active = btn.dataset.period === quickPeriodFilter;
+    btn.className = active
+      ? 'quick-period-btn px-3 py-1 rounded-lg text-xs font-bold border border-amber-400 bg-amber-500 text-slate-950 transition cursor-pointer'
+      : 'quick-period-btn px-3 py-1 rounded-lg text-xs font-medium border border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 transition cursor-pointer';
+  });
+}
+
+window.setQuickPeriodFilter = async (periodKey) => {
+  quickPeriodFilter = periodKey;
+  updateQuickFilterButtons();
+  await render({ force: true });
+};
+
 function getTodayReminderKey() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `os_15h_sent_${y}-${m}-${d}`;
+  return `os_15h_sent_${getTodayKey()}`;
 }
 
 function showInAppNotice(title, body, isCongrats = false) {
@@ -303,9 +374,16 @@ async function syncAuthView() {
       ? `Gestão: ${user.name}`
       : `Responsável: ${user.name}`;
 
+    if (isAdmin) {
+      ensureQuickFilterBar();
+    }
+
+    const quickBar = document.getElementById('quick-period-bar');
+
     // Apenas Aryane vê KPIs, filtros, entrega de OS, WhatsApp, CSV e coluna de ação
     if (kpisSection) kpisSection.classList.toggle('hidden', !isAdmin);
     if (filtersSection) filtersSection.classList.toggle('hidden', !isAdmin);
+    if (quickBar) quickBar.classList.toggle('hidden', !isAdmin);
     if (createSection) createSection.classList.toggle('hidden', !isAdmin);
     if (btnWhatsapp) btnWhatsapp.classList.toggle('hidden', !isAdmin);
     if (btnCsv) btnCsv.classList.toggle('hidden', !isAdmin);
@@ -363,6 +441,32 @@ function getOrdersByRole(allOrders) {
   return allOrders.filter(os => os.team && normalizeText(os.team).includes(target));
 }
 
+function renderOperationalSummary(userName, orders) {
+  const total = orders.length;
+  const openCount = orders.filter(os => !isDeliveredOrDoneStatus(os.status)).length;
+  const doneCount = orders.filter(os => isDeliveredOrDoneStatus(os.status)).length;
+
+  return `
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <p class="text-xs text-slate-400">Painel do Responsável</p>
+        <h2 class="text-base font-bold text-slate-100">${userName}</h2>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700">
+          Total: <strong>${total}</strong>
+        </span>
+        <span class="px-2.5 py-1 rounded-lg bg-amber-950 text-amber-300 border border-amber-700">
+          Pendentes: <strong>${openCount}</strong>
+        </span>
+        <span class="px-2.5 py-1 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-700">
+          Entregues/Concluídas: <strong>${doneCount}</strong>
+        </span>
+      </div>
+    </div>
+  `;
+}
+
 function renderOperationalCard(os) {
   const allowedStatuses = getOperationalAllowedStatuses(os.status);
   const canChangeStatus = isInExecutionStatus(os.status);
@@ -414,10 +518,15 @@ async function renderNow() {
 
   // Visão exclusiva do Operacional: sem KPIs e sem filtros; apenas OS do responsável agrupadas por dia
   if (!isAdmin) {
+    const summaryHtml = renderOperationalSummary(user.name, roleOrders);
+
     if (roleOrders.length === 0) {
       const emptyHtml = `
-        <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl text-center text-sm text-slate-400">
-          Nenhuma OS vinculada a <strong class="text-amber-400">${user.name}</strong> no momento.
+        <div class="space-y-3">
+          ${summaryHtml}
+          <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl text-center text-sm text-slate-400">
+            Nenhuma OS vinculada a <strong class="text-amber-400">${user.name}</strong> no momento.
+          </div>
         </div>
       `;
       tableBody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">Nenhuma OS vinculada a <strong>${user.name}</strong>.</td></tr>`;
@@ -427,17 +536,20 @@ async function renderNow() {
 
     const groupedRoleOrders = groupOrdersByDay(roleOrders);
 
-    const opCardsHtml = groupedRoleOrders.map(group => `
-      <div class="space-y-3">
-        <div class="flex items-center justify-between px-1 pt-1">
-          <span class="text-xs font-bold uppercase tracking-wider text-amber-400">${group.label}</span>
-          <span class="text-xs text-slate-400">${group.items.length} OS</span>
-        </div>
+    const opCardsHtml = `
+      ${summaryHtml}
+      ${groupedRoleOrders.map(group => `
         <div class="space-y-3">
-          ${group.items.map(os => renderOperationalCard(os)).join('')}
+          <div class="flex items-center justify-between px-1 pt-1">
+            <span class="text-xs font-bold uppercase tracking-wider text-amber-400">${group.label}</span>
+            <span class="text-xs text-slate-400">${group.items.length} OS</span>
+          </div>
+          <div class="space-y-3">
+            ${group.items.map(os => renderOperationalCard(os)).join('')}
+          </div>
         </div>
-      </div>
-    `).join('');
+      `).join('')}
+    `;
 
     cardsContainer.innerHTML = opCardsHtml;
     tableBody.innerHTML = `
@@ -453,10 +565,12 @@ async function renderNow() {
   // Visão da Aryane (Admin): KPIs + filtros + tabela/cards agrupados por dia (hoje acima, ontem abaixo)
   const term = normalizeText(searchInput.value);
   const statusFilter = filterStatus.value;
+  const todayKey = getTodayKey();
+  const yesterdayKey = getYesterdayKey();
 
   document.getElementById('kpi-total').textContent = allOrders.length;
   document.getElementById('kpi-running').textContent = allOrders.filter(o => isInExecutionStatus(o.status)).length;
-  document.getElementById('kpi-done').textContent = allOrders.filter(o => normalizeText(o.status) === 'concluida').length;
+  document.getElementById('kpi-done').textContent = allOrders.filter(o => isCompletedStatus(o.status)).length;
   document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(o.status))).length;
 
   const filtered = allOrders.filter(os => {
@@ -465,7 +579,14 @@ async function renderNow() {
                       normalizeText(os.desc).includes(term) ||
                       normalizeText(os.executionNote).includes(term);
     const matchStatus = statusFilter === 'ALL' || normalizeText(os.status) === normalizeText(statusFilter);
-    return matchTerm && matchStatus;
+
+    const osDayKey = getDateKey(getOrderDateValue(os));
+    let matchQuick = true;
+    if (quickPeriodFilter === 'TODAY') matchQuick = osDayKey === todayKey;
+    if (quickPeriodFilter === 'YESTERDAY') matchQuick = osDayKey === yesterdayKey;
+    if (quickPeriodFilter === 'OPEN') matchQuick = !isDeliveredOrDoneStatus(os.status);
+
+    return matchTerm && matchStatus && matchQuick;
   });
 
   const groupedFiltered = groupOrdersByDay(filtered);
@@ -594,9 +715,10 @@ form.addEventListener('submit', async (e) => {
     descInput.value = '';
     numberInput.focus();
     await render({ force: true });
+    showToast('OS entregue e registrada com sucesso.', 'success');
   } catch (err) {
     console.error(err);
-    alert('Erro ao salvar OS no banco de dados.');
+    showToast('Erro ao salvar OS no banco de dados.', 'error');
   }
 });
 
@@ -622,10 +744,10 @@ window.handleExecutionSave = async (id) => {
     });
 
     await render({ force: true });
-    alert('Informações salvas!');
+    showToast('Informações salvas!', 'success');
   } catch (err) {
     console.error(err);
-    alert('Erro ao salvar informações.');
+    showToast('Erro ao salvar informações.', 'error');
   }
 };
 
@@ -633,9 +755,10 @@ window.handleStatusChange = async (id, status) => {
   try {
     await StorageService.updateStatus(id, status);
     await render({ force: true });
+    showToast(`Status atualizado para "${status}".`, 'success');
   } catch (err) {
     console.error(err);
-    alert('Erro ao atualizar status.');
+    showToast('Erro ao atualizar status.', 'error');
   }
 };
 
@@ -645,9 +768,10 @@ window.handleDelete = async (id) => {
     try {
       await StorageService.remove(id);
       await render({ force: true });
+      showToast('OS removida do controle.', 'info');
     } catch (err) {
       console.error(err);
-      alert('Erro ao remover OS.');
+      showToast('Erro ao remover OS.', 'error');
     }
   }
 };
@@ -655,27 +779,35 @@ window.handleDelete = async (id) => {
 btnWhatsapp.addEventListener('click', async () => {
   if (!AuthService.isAdmin()) return;
   const orders = await StorageService.getAll();
-  const done = orders.filter(o => normalizeText(o.status) === 'concluida').length;
-  const pending = orders.filter(o => normalizeText(o.status) !== 'concluida');
+  const completedCount = orders.filter(o => isCompletedStatus(o.status)).length;
+  const deliveredCount = orders.filter(o => isDeliveredOrDoneStatus(o.status)).length;
+  const pending = orders.filter(o => !isDeliveredOrDoneStatus(o.status));
 
-  const notDeliveredByPerson = pending.reduce((acc, os) => {
+  const byPerson = orders.reduce((acc, os) => {
     const person = (os.team || 'Sem responsável').trim();
-    if (!acc[person]) acc[person] = [];
-    acc[person].push(os);
+    if (!acc[person]) acc[person] = { open: [], done: [] };
+    if (isDeliveredOrDoneStatus(os.status)) {
+      acc[person].done.push(os);
+    } else {
+      acc[person].open.push(os);
+    }
     return acc;
   }, {});
 
+  const peopleWithOpen = Object.entries(byPerson).filter(([, g]) => g.open.length > 0);
+  const peopleAllDone = Object.entries(byPerson)
+    .filter(([, g]) => g.open.length === 0 && g.done.length > 0)
+    .map(([person]) => person);
+
   let msg = `*RESUMO OPERACIONAL DE OS (${new Date().toLocaleDateString('pt-BR')})*\n`;
-  msg += `Total: ${orders.length} | Concluídas: ${done} | Em aberto: ${pending.length}\n\n`;
+  msg += `Total: ${orders.length} | Concluídas: ${completedCount} | Entregues/Concluídas: ${deliveredCount} | Em aberto: ${pending.length}\n\n`;
 
-  msg += `*Quem ainda não entregou / pendente de conclusão:*\n`;
-  const people = Object.keys(notDeliveredByPerson);
-
-  if (people.length === 0) {
+  msg += `*Quem ainda não entregou / tem pendência:*\n`;
+  if (peopleWithOpen.length === 0) {
     msg += `- Nenhuma OS pendente de entrega/conclusão.\n`;
   } else {
-    people.forEach(person => {
-      const items = notDeliveredByPerson[person]
+    peopleWithOpen.forEach(([person, group]) => {
+      const items = group.open
         .map(o => {
           const note = o.executionNote ? ` (${o.executionNote})` : '';
           return `${o.number} [${o.status}]${note}`;
@@ -683,6 +815,11 @@ btnWhatsapp.addEventListener('click', async () => {
         .join(', ');
       msg += `- *${person}*: ${items}\n`;
     });
+  }
+
+  if (peopleAllDone.length > 0) {
+    msg += `\n*Parabéns — OS entregues/concluídas sem pendências:*\n`;
+    msg += `- ${peopleAllDone.join(', ')}\n`;
   }
 
   if (pending.length > 0) {
@@ -695,10 +832,10 @@ btnWhatsapp.addEventListener('click', async () => {
 
   try {
     await navigator.clipboard.writeText(msg);
-    alert('Resumo copiado! Agora é só colar no WhatsApp.');
+    showToast('Resumo copiado! Agora é só colar no WhatsApp.', 'success');
   } catch (err) {
     console.error('Erro ao copiar resumo:', err);
-    alert('Não foi possível copiar automaticamente.');
+    showToast('Não foi possível copiar automaticamente.', 'error');
   }
 });
 
@@ -714,6 +851,7 @@ btnCsv.addEventListener('click', async () => {
   link.href = URL.createObjectURL(blob);
   link.download = `controle_os_${new Date().toISOString().slice(0,10)}.csv`;
   link.click();
+  showToast('Planilha CSV exportada.', 'success');
 });
 
 searchInput.addEventListener('input', () => render({ force: true }));
