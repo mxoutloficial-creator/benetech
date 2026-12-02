@@ -38,6 +38,10 @@ const REMINDER_MINUTE = 0;
 
 let quickPeriodFilter = 'ALL'; // 'ALL' | 'TODAY' | 'YESTERDAY' | 'OPEN'
 let loadingCount = 0;
+let dashboardVisible = true;
+let latestOrdersCache = [];
+let statusChartInstance = null;
+let teamChartInstance = null;
 
 function showLoading(message = 'Carregando sistema...') {
   loadingCount += 1;
@@ -192,6 +196,174 @@ function getStatusColorClass(status) {
   return DEFAULT_STATUS_COLOR;
 }
 
+function ensureDashboardUI() {
+  if (!kpisSection) return;
+
+  if (!document.getElementById('btn-toggle-dashboard') && btnWhatsapp && btnWhatsapp.parentElement) {
+    const toggleBtn = document.createElement('button');
+    toggleBtn.id = 'btn-toggle-dashboard';
+    toggleBtn.type = 'button';
+    toggleBtn.textContent = 'Dashboard';
+    toggleBtn.className = 'px-3 py-1.5 text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 rounded-lg transition cursor-pointer';
+    toggleBtn.addEventListener('click', () => {
+      dashboardVisible = !dashboardVisible;
+      const section = document.getElementById('dashboard-section');
+      if (section) {
+        section.classList.toggle('hidden', !dashboardVisible);
+      }
+      toggleBtn.classList.toggle('ring-1', dashboardVisible);
+      toggleBtn.classList.toggle('ring-amber-400', dashboardVisible);
+      if (dashboardVisible) {
+        renderDashboardCharts(latestOrdersCache);
+      }
+    });
+    btnWhatsapp.insertAdjacentElement('beforebegin', toggleBtn);
+  }
+
+  if (!document.getElementById('dashboard-section')) {
+    const section = document.createElement('section');
+    section.id = 'dashboard-section';
+    section.className = 'grid grid-cols-1 lg:grid-cols-2 gap-4';
+    section.innerHTML = `
+      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">Distribuição por Status</h2>
+          <span id="dash-completion-rate" class="text-xs font-semibold text-emerald-400">0% concluídas</span>
+        </div>
+        <div class="relative h-56">
+          <canvas id="chart-status"></canvas>
+        </div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">OS por Responsável / Equipe</h2>
+          <span class="text-xs text-slate-400">Em aberto vs. Entregues/Concluídas</span>
+        </div>
+        <div class="relative h-56">
+          <canvas id="chart-team"></canvas>
+        </div>
+      </div>
+    `;
+    kpisSection.insertAdjacentElement('afterend', section);
+  }
+
+  const section = document.getElementById('dashboard-section');
+  if (section) {
+    section.classList.toggle('hidden', !dashboardVisible);
+  }
+}
+
+function renderDashboardCharts(orders) {
+  ensureDashboardUI();
+
+  const completionEl = document.getElementById('dash-completion-rate');
+  if (completionEl) {
+    const total = orders.length;
+    const done = orders.filter(o => isDeliveredOrDoneStatus(o.status)).length;
+    const rate = total > 0 ? Math.round((done / total) * 100) : 0;
+    completionEl.textContent = `${rate}% entregues/concluídas`;
+  }
+
+  if (typeof Chart === 'undefined') return;
+
+  const statusCanvas = document.getElementById('chart-status');
+  const teamCanvas = document.getElementById('chart-team');
+  if (!statusCanvas || !teamCanvas) return;
+
+  const statusCounts = STATUS_OPTIONS.map(st =>
+    orders.filter(o => normalizeText(o.status) === normalizeText(st)).length
+  );
+
+  const teamMap = orders.reduce((acc, os) => {
+    const team = (os.team || 'Sem responsável').trim();
+    if (!acc[team]) acc[team] = { open: 0, done: 0 };
+    if (isDeliveredOrDoneStatus(os.status)) {
+      acc[team].done += 1;
+    } else {
+      acc[team].open += 1;
+    }
+    return acc;
+  }, {});
+
+  const teamLabels = Object.keys(teamMap);
+  const teamOpenData = teamLabels.map(t => teamMap[t].open);
+  const teamDoneData = teamLabels.map(t => teamMap[t].done);
+
+  if (statusChartInstance) {
+    statusChartInstance.destroy();
+    statusChartInstance = null;
+  }
+  if (teamChartInstance) {
+    teamChartInstance.destroy();
+    teamChartInstance = null;
+  }
+
+  statusChartInstance = new Chart(statusCanvas, {
+    type: 'doughnut',
+    data: {
+      labels: STATUS_OPTIONS,
+      datasets: [{
+        data: statusCounts,
+        backgroundColor: ['#475569', '#2563eb', '#9333ea', '#059669', '#d97706'],
+        borderColor: '#0f172a',
+        borderWidth: 2
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: {
+          position: 'right',
+          labels: { color: '#cbd5e1', font: { size: 11 }, boxWidth: 12 }
+        }
+      }
+    }
+  });
+
+  teamChartInstance = new Chart(teamCanvas, {
+    type: 'bar',
+    data: {
+      labels: teamLabels,
+      datasets: [
+        {
+          label: 'Em aberto',
+          data: teamOpenData,
+          backgroundColor: '#f59e0b',
+          borderRadius: 6
+        },
+        {
+          label: 'Entregues/Concluídas',
+          data: teamDoneData,
+          backgroundColor: '#10b981',
+          borderRadius: 6
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          ticks: { color: '#cbd5e1', font: { size: 11 } },
+          grid: { color: '#1e293b' }
+        },
+        y: {
+          beginAtZero: true,
+          ticks: { color: '#cbd5e1', stepSize: 1, font: { size: 11 } },
+          grid: { color: '#1e293b' }
+        }
+      },
+      plugins: {
+        legend: {
+          labels: { color: '#cbd5e1', font: { size: 11 }, boxWidth: 12 }
+        }
+      }
+    }
+  });
+}
+
 function ensureQuickFilterBar() {
   if (!filtersSection || document.getElementById('quick-period-bar')) return;
 
@@ -341,6 +513,7 @@ async function syncAuthView() {
     appView.classList.remove('hidden');
 
     loggedUserEl.textContent = `Gestão: ${user.name}`;
+    ensureDashboardUI();
     ensureQuickFilterBar();
 
     if (kpisSection) kpisSection.classList.remove('hidden');
@@ -402,6 +575,7 @@ async function renderNow() {
   if (!user || !AuthService.isAdmin()) return;
 
   const allOrders = sortOrdersNewestFirst(await StorageService.getAll());
+  latestOrdersCache = allOrders;
 
   const uniqueTeams = [...new Set(allOrders.map(o => o.team).filter(Boolean))];
   const teamsListEl = document.getElementById('teams-list');
@@ -418,6 +592,8 @@ async function renderNow() {
   document.getElementById('kpi-running').textContent = allOrders.filter(o => isInExecutionStatus(o.status)).length;
   document.getElementById('kpi-done').textContent = allOrders.filter(o => isCompletedStatus(o.status)).length;
   document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(o.status))).length;
+
+  renderDashboardCharts(allOrders);
 
   const filtered = allOrders.filter(os => {
     const note = getExecutionNote(os);
@@ -621,7 +797,7 @@ btnWhatsapp.addEventListener('click', async () => {
     .map(([person]) => person);
 
   let msg = `*RESUMO OPERACIONAL DE OS (${new Date().toLocaleDateString('pt-BR')})*\n`;
-  msg += `Total: ${orders.length} | Concluídas: ${completedCount} | Entregues/Concluídas: ${deliveredCount} | Em aberto: ${pending.length}\n\n`;
+  msg += `Total: ${orders.length} | Concluídas: ${completedCount} | Entregues: ${deliveredCount} | Em aberto: ${pending.length}\n\n`;
 
   msg += `*Quem ainda não entregou / tem pendência:*\n`;
   if (peopleWithOpen.length === 0) {
@@ -641,15 +817,6 @@ btnWhatsapp.addEventListener('click', async () => {
   if (peopleAllDone.length > 0) {
     msg += `\n*Parabéns — OS entregues/concluídas sem pendências:*\n`;
     msg += `- ${peopleAllDone.join(', ')}\n`;
-  }
-
-  if (pending.length > 0) {
-    msg += `\n*Acompanhamento / Pendências:*\n`;
-    pending.forEach(o => {
-      const note = getExecutionNote(o);
-      const extra = note ? ` — _${note}_` : '';
-      msg += `- *${o.number}* (${o.team}): ${o.status}${extra}\n`;
-    });
   }
 
   try {
