@@ -43,10 +43,10 @@ let latestOrdersCache = [];
 let statusChartInstance = null;
 let teamChartInstance = null;
 
-function showLoading(message = 'Carregando sistema...') {
+function showLoading(message = 'Bem vindo Aryane') {
   loadingCount += 1;
-  if (loadingTextEl && message) {
-    loadingTextEl.textContent = message;
+  if (loadingTextEl) {
+    loadingTextEl.textContent = message || 'Bem vindo Aryane';
   }
   if (loadingOverlay) {
     loadingOverlay.classList.remove('hidden');
@@ -84,8 +84,8 @@ function showToast(message, type = 'info') {
   }, 3000);
 }
 
-// Exibe a tela de carregamento já no início da aplicação
-showLoading('Iniciando BENETECH...');
+// Exibe a tela de carregamento logo no início
+showLoading('Bem vindo Aryane');
 
 document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
   weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
@@ -322,7 +322,6 @@ function renderDashboardCharts(orders) {
     }
   });
 
-  // Centraliza cada barra exatamente no centro da sua coluna no eixo X
   const centerBarsPlugin = {
     id: 'centerBarsPlugin',
     afterDatasetsDraw(chart) {

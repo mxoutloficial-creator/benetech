@@ -4,59 +4,60 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Controle Operacional de OS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,800;1,700&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
 
-  <!-- TELA DE CARREGAMENTO BENETECH (visível logo no início) -->
+  <!-- TELA DE CARREGAMENTO -->
   <div id="loading-overlay"
-    class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 backdrop-blur-md transition-opacity duration-200">
-    <div class="flex flex-col items-center gap-4 px-4 text-center">
-      <h1 class="text-3xl sm:text-4xl font-black tracking-widest select-none">
-        <span class="text-blue-500">BENE</span><span class="text-white">TECH</span>
-      </h1>
+    class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 backdrop-blur-md transition-opacity duration-200 px-4">
+    <div class="flex flex-col items-center gap-4 text-center max-w-md w-full">
+      <p id="loading-text" class="welcome-vivid-text text-3xl sm:text-4xl font-extrabold tracking-wide px-2">
+        Bem vindo Aryane
+      </p>
 
-      <div class="w-48 h-1.5 bg-slate-800 rounded-full overflow-hidden relative">
+      <div class="w-56 sm:w-64 h-2 bg-slate-800/90 border border-slate-700/60 rounded-full overflow-hidden relative shadow-inner">
         <div class="benetech-progress-bar h-full w-1/2 rounded-full"></div>
       </div>
-
-      <p id="loading-text" class="text-xs font-medium tracking-wider uppercase text-slate-400">
-        Carregando sistema...
-      </p>
     </div>
   </div>
 
   <!-- TELA DE LOGIN (visível quando não está autenticado) -->
-  <section id="login-view" class="min-h-screen flex items-center justify-center p-4">
-    <div class="login-enter w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
-      <div class="text-center space-y-1">
-        <div class="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 font-bold text-xl mb-2">
-          OS
+  <section id="login-view" class="min-h-screen flex items-center justify-center p-4 bg-slate-950">
+    <div class="login-enter w-full max-w-sm bg-white border border-blue-100 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
+      <div class="text-center space-y-2">
+        <div class="w-full h-36 flex items-center justify-center px-2 overflow-hidden">
+          <img
+            src="assets/OIP.webp"
+            alt="BENETECH"
+            class="w-full max-w-[330px] max-h-36 object-contain scale-[1.55] select-none"
+          />
         </div>
-        <h1 class="text-xl font-bold tracking-tight text-slate-100">Controle Operacional</h1>
-        <p class="text-xs text-slate-400">Entre para gerenciar as ordens de serviço</p>
       </div>
 
-      <div id="login-error" class="hidden bg-red-950/60 border border-red-800 text-red-300 text-xs px-3 py-2.5 rounded-lg text-center">
+      <div id="login-error" class="hidden bg-red-50 border border-red-300 text-red-700 text-xs px-3 py-2.5 rounded-lg text-center">
         Usuário ou senha incorretos.
       </div>
 
       <form id="login-form" class="space-y-4">
         <div>
-          <label for="username" class="block text-xs font-medium text-slate-400 mb-1.5">Usuário</label>
+          <label for="username" class="block text-xs font-semibold text-blue-950 mb-1.5">Usuário</label>
           <input type="text" id="username" required autocomplete="username" placeholder="aryane"
-            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400 transition" />
+            class="w-full bg-blue-50/40 border border-blue-200 text-blue-950 placeholder:text-blue-400 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-blue-600 transition" />
         </div>
 
         <div>
-          <label for="password" class="block text-xs font-medium text-slate-400 mb-1.5">Senha</label>
+          <label for="password" class="block text-xs font-semibold text-blue-950 mb-1.5">Senha</label>
           <input type="password" id="password" required autocomplete="current-password" placeholder="••••••"
-            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400 transition" />
+            class="w-full bg-blue-50/40 border border-blue-200 text-blue-950 placeholder:text-blue-400 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-blue-600 transition" />
         </div>
 
         <button type="submit"
-          class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-2.5 rounded-lg text-sm transition cursor-pointer">
+          class="w-full bg-blue-950 hover:bg-blue-900 text-white font-bold py-2.5 rounded-lg text-sm transition cursor-pointer">
           Entrar
         </button>
       </form>

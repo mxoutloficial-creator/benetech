@@ -47,3 +47,23 @@
     transform: translateY(0);
   }
 }
+
+.login-bg-container {
+  background-color: #020617;
+  background-image: url('/assets/OIP.webp');
+  background-size: min(460px, 75vw);
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.login-bg-overlay {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at center,
+    rgba(2, 6, 23, 0.78) 0%,
+    rgba(2, 6, 23, 0.94) 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
