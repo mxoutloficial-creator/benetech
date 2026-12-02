@@ -322,6 +322,62 @@ function renderDashboardCharts(orders) {
     }
   });
 
+  // Centraliza cada barra exatamente no centro da sua coluna no eixo X
+  const centerBarsPlugin = {
+    id: 'centerBarsPlugin',
+    afterDatasetsDraw(chart) {
+      const { ctx, scales } = chart;
+      const xScale = scales.x;
+      const yScale = scales.y;
+      if (!xScale || !yScale) return;
+
+      const barWidth = 34;
+      const gap = 8;
+      const radius = 6;
+
+      function drawRoundedBar(x, y, width, height, color) {
+        if (height <= 0) return;
+        const r = Math.min(radius, height / 2, width / 2);
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(x, y + height);
+        ctx.lineTo(x, y + r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.lineTo(x + width - r, y);
+        ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+        ctx.lineTo(x + width, y + height);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      const baseY = yScale.getPixelForValue(0);
+
+      teamLabels.forEach((_, idx) => {
+        const centerX = xScale.getPixelForValue(idx);
+        const openVal = teamOpenData[idx] || 0;
+        const doneVal = teamDoneData[idx] || 0;
+
+        const hasOpen = openVal > 0;
+        const hasDone = doneVal > 0;
+
+        if (hasOpen && hasDone) {
+          const openY = yScale.getPixelForValue(openVal);
+          const doneY = yScale.getPixelForValue(doneVal);
+          drawRoundedBar(centerX - barWidth - gap / 2, openY, barWidth, baseY - openY, '#f59e0b');
+          drawRoundedBar(centerX + gap / 2, doneY, barWidth, baseY - doneY, '#10b981');
+        } else if (hasOpen) {
+          const openY = yScale.getPixelForValue(openVal);
+          drawRoundedBar(centerX - barWidth / 2, openY, barWidth, baseY - openY, '#f59e0b');
+        } else if (hasDone) {
+          const doneY = yScale.getPixelForValue(doneVal);
+          drawRoundedBar(centerX - barWidth / 2, doneY, barWidth, baseY - doneY, '#10b981');
+        }
+      });
+    }
+  };
+
   teamChartInstance = new Chart(teamCanvas, {
     type: 'bar',
     data: {
@@ -329,15 +385,15 @@ function renderDashboardCharts(orders) {
       datasets: [
         {
           label: 'Em aberto',
-          data: teamOpenData,
+          data: teamOpenData.map(() => 0),
           backgroundColor: '#f59e0b',
-          borderRadius: 6
+          borderWidth: 0
         },
         {
           label: 'Entregues/Concluídas',
-          data: teamDoneData,
+          data: teamDoneData.map(() => 0),
           backgroundColor: '#10b981',
-          borderRadius: 6
+          borderWidth: 0
         }
       ]
     },
@@ -346,21 +402,34 @@ function renderDashboardCharts(orders) {
       maintainAspectRatio: false,
       scales: {
         x: {
+          offset: true,
           ticks: { color: '#cbd5e1', font: { size: 11 } },
           grid: { color: '#1e293b' }
         },
         y: {
           beginAtZero: true,
+          suggestedMax: Math.max(1, ...teamOpenData, ...teamDoneData),
           ticks: { color: '#cbd5e1', stepSize: 1, font: { size: 11 } },
           grid: { color: '#1e293b' }
         }
       },
       plugins: {
         legend: {
+          align: 'center',
           labels: { color: '#cbd5e1', font: { size: 11 }, boxWidth: 12 }
+        },
+        tooltip: {
+          callbacks: {
+            label(ctx) {
+              const idx = ctx.dataIndex;
+              const val = ctx.datasetIndex === 0 ? (teamOpenData[idx] || 0) : (teamDoneData[idx] || 0);
+              return `${ctx.dataset.label}: ${val}`;
+            }
+          }
         }
       }
-    }
+    },
+    plugins: [centerBarsPlugin]
   });
 }
 
