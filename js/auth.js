@@ -1,31 +1,31 @@
 const SESSION_KEY = 'operacional_os_session';
 
 const USERS = [
-  { username: 'aryane', password: '123', name: 'Aryane', role: 'admin' },
-  { username: 'operacional', password: '123', name: 'Operacional', role: 'operacional' }
+  { username: 'aryane', password: '123', name: 'Aryane', role: 'admin' }
 ];
 
 const AuthService = {
-  login(username, password, responsibleName = '') {
+  login(username, password) {
     const found = USERS.find(
-      u => u.username.toLowerCase() === username.trim().toLowerCase() && u.password === password
+      u =>
+        u.username.toLowerCase() === String(username || '').trim().toLowerCase() &&
+        u.password === password &&
+        u.role === 'admin'
     );
 
     if (!found) {
-      return { ok: false, error: 'Usuário ou senha incorretos.' };
+      return { ok: false, error: 'Acesso restrito à gestão. Usuário ou senha incorretos.' };
     }
 
-    const cleanResponsible = responsibleName.trim();
-    if (found.role === 'operacional' && !cleanResponsible) {
-      return { ok: false, error: 'Informe seu nome/responsável para ver suas OS.' };
-    }
-
-    localStorage.setItem(SESSION_KEY, JSON.stringify({
-      username: found.username,
-      name: found.role === 'operacional' ? cleanResponsible : found.name,
-      role: found.role,
-      loggedAt: new Date().toISOString()
-    }));
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({
+        username: found.username,
+        name: found.name,
+        role: found.role,
+        loggedAt: new Date().toISOString()
+      })
+    );
 
     return { ok: true };
   },
@@ -36,11 +36,23 @@ const AuthService = {
 
   getUser() {
     const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.role === 'admin') {
+        return parsed;
+      }
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    } catch {
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
   },
 
   isAuthenticated() {
-    return this.getUser() !== null;
+    return this.isAdmin();
   },
 
   isAdmin() {

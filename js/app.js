@@ -99,6 +99,10 @@ function normalizeText(value) {
     .toLowerCase();
 }
 
+function getExecutionNote(os) {
+  return os.executionNote ?? os.execution_note ?? '';
+}
+
 function getOrderDateValue(os) {
   return os.createdAt || os.created_at || os.updatedAt || os.updated_at || null;
 }
@@ -188,13 +192,6 @@ function getStatusColorClass(status) {
   return DEFAULT_STATUS_COLOR;
 }
 
-function getOperationalAllowedStatuses(currentStatus) {
-  if (isInExecutionStatus(currentStatus)) {
-    return [currentStatus, 'Concluída', 'Entregue'];
-  }
-  return [currentStatus];
-}
-
 function ensureQuickFilterBar() {
   if (!filtersSection || document.getElementById('quick-period-bar')) return;
 
@@ -279,39 +276,12 @@ async function sendSystemNotification(title, body, isCongrats = false) {
 
 async function runFifteenHourNotices() {
   const user = AuthService.getUser();
-  if (!user) return;
+  if (!user || !AuthService.isAdmin()) return;
 
   const reminderKey = getTodayReminderKey();
   if (localStorage.getItem(reminderKey) === 'true') return;
 
   const allOrders = await StorageService.getAll();
-  const isAdmin = AuthService.isAdmin();
-
-  if (!isAdmin) {
-    const myOrders = getOrdersByRole(allOrders);
-    if (myOrders.length === 0) return;
-
-    const pendingMine = myOrders.filter(os => !isDeliveredOrDoneStatus(os.status));
-    const doneMine = myOrders.filter(os => isDeliveredOrDoneStatus(os.status));
-
-    localStorage.setItem(reminderKey, 'true');
-
-    if (pendingMine.length > 0) {
-      const osList = pendingMine.map(o => `OS ${o.number}`).join(', ');
-      await sendSystemNotification(
-        'Aviso das 15h • Entrega de OS',
-        `${user.name}, você ainda tem pendência na(s) ${osList}. Faça a entrega/atualização!`,
-        false
-      );
-    } else if (doneMine.length > 0) {
-      await sendSystemNotification(
-        'Parabéns • OS Entregues!',
-        `Parabéns, ${user.name}! Todas as suas OS foram entregues/concluídas.`,
-        true
-      );
-    }
-    return;
-  }
 
   const byPerson = allOrders.reduce((acc, os) => {
     const person = (os.team || 'Sem responsável').trim();
@@ -340,7 +310,7 @@ async function runFifteenHourNotices() {
   if (pendingPeople.length > 0) {
     await sendSystemNotification(
       'Aviso das 15h • Pendentes de Entrega',
-      `Ainda não entregaram: ${pendingPeople.join(' | ')}.`,
+      `Ainda não entregaram/concluíram: ${pendingPeople.join(' | ')}.`,
       false
     );
   }
@@ -365,33 +335,28 @@ function startFifteenHourScheduler() {
 
 async function syncAuthView() {
   const user = AuthService.getUser();
-  if (user) {
+
+  if (user && AuthService.isAdmin()) {
     loginView.classList.add('hidden');
     appView.classList.remove('hidden');
 
-    const isAdmin = AuthService.isAdmin();
-    loggedUserEl.textContent = isAdmin
-      ? `Gestão: ${user.name}`
-      : `Responsável: ${user.name}`;
+    loggedUserEl.textContent = `Gestão: ${user.name}`;
+    ensureQuickFilterBar();
 
-    if (isAdmin) {
-      ensureQuickFilterBar();
-    }
-
-    const quickBar = document.getElementById('quick-period-bar');
-
-    // Apenas Aryane vê KPIs, filtros, entrega de OS, WhatsApp, CSV e coluna de ação
-    if (kpisSection) kpisSection.classList.toggle('hidden', !isAdmin);
-    if (filtersSection) filtersSection.classList.toggle('hidden', !isAdmin);
-    if (quickBar) quickBar.classList.toggle('hidden', !isAdmin);
-    if (createSection) createSection.classList.toggle('hidden', !isAdmin);
-    if (btnWhatsapp) btnWhatsapp.classList.toggle('hidden', !isAdmin);
-    if (btnCsv) btnCsv.classList.toggle('hidden', !isAdmin);
-    if (thAction) thAction.classList.toggle('hidden', !isAdmin);
+    if (kpisSection) kpisSection.classList.remove('hidden');
+    if (filtersSection) filtersSection.classList.remove('hidden');
+    if (createSection) createSection.classList.remove('hidden');
+    if (btnWhatsapp) btnWhatsapp.classList.remove('hidden');
+    if (btnCsv) btnCsv.classList.remove('hidden');
+    if (thAction) thAction.classList.remove('hidden');
 
     await renderNow();
     subscribeRealtimeUpdates();
   } else {
+    if (user) {
+      AuthService.logout();
+    }
+
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
     loginError.classList.add('hidden');
@@ -411,18 +376,18 @@ loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const userInput = document.getElementById('username').value.trim();
   const passInput = document.getElementById('password').value;
-  const respInput = document.getElementById('responsible-name')
-    ? document.getElementById('responsible-name').value.trim()
-    : '';
 
-  const result = AuthService.login(userInput, passInput, respInput);
+  const result = AuthService.login(userInput, passInput, '');
 
-  if (result && result.ok) {
+  if (result && result.ok && AuthService.isAdmin()) {
     loginForm.reset();
     loginError.classList.add('hidden');
     await syncAuthView();
   } else {
-    loginError.textContent = (result && result.error) || 'Usuário ou senha incorretos.';
+    if (result && result.ok) {
+      AuthService.logout();
+    }
+    loginError.textContent = 'Acesso restrito à gestão.';
     loginError.classList.remove('hidden');
   }
 });
@@ -432,137 +397,18 @@ btnLogout.addEventListener('click', () => {
   syncAuthView();
 });
 
-function getOrdersByRole(allOrders) {
-  const user = AuthService.getUser();
-  if (!user) return [];
-  if (AuthService.isAdmin()) return allOrders;
-
-  const target = normalizeText(user.name);
-  return allOrders.filter(os => os.team && normalizeText(os.team).includes(target));
-}
-
-function renderOperationalSummary(userName, orders) {
-  const total = orders.length;
-  const openCount = orders.filter(os => !isDeliveredOrDoneStatus(os.status)).length;
-  const doneCount = orders.filter(os => isDeliveredOrDoneStatus(os.status)).length;
-
-  return `
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <p class="text-xs text-slate-400">Painel do Responsável</p>
-        <h2 class="text-base font-bold text-slate-100">${userName}</h2>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <span class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700">
-          Total: <strong>${total}</strong>
-        </span>
-        <span class="px-2.5 py-1 rounded-lg bg-amber-950 text-amber-300 border border-amber-700">
-          Pendentes: <strong>${openCount}</strong>
-        </span>
-        <span class="px-2.5 py-1 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-700">
-          Entregues/Concluídas: <strong>${doneCount}</strong>
-        </span>
-      </div>
-    </div>
-  `;
-}
-
-function renderOperationalCard(os) {
-  const allowedStatuses = getOperationalAllowedStatuses(os.status);
-  const canChangeStatus = isInExecutionStatus(os.status);
-  const statusColorClass = getStatusColorClass(os.status);
-
-  return `
-    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
-      <div class="flex justify-between items-start">
-        <div>
-          <span class="text-sm font-bold text-amber-400">OS ${os.number}</span>
-          <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
-          <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
-        </div>
-      </div>
-
-      ${os.desc ? `<p class="text-xs text-slate-300">Descrição: ${os.desc}</p>` : ''}
-
-      <div class="space-y-2 pt-2 border-t border-slate-800">
-        <label for="status-${os.id}" class="block text-xs text-slate-400">Status da OS</label>
-        <select id="status-${os.id}" ${canChangeStatus ? '' : 'disabled'}
-          class="w-full text-xs font-medium px-3 py-2 rounded-lg border ${statusColorClass} focus:outline-none ${canChangeStatus ? '' : 'opacity-70 cursor-not-allowed'}">
-          ${allowedStatuses.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
-        </select>
-
-        <label for="note-${os.id}" class="block text-xs text-slate-400 pt-1">Informações da Atividade</label>
-        <input type="text" id="note-${os.id}" value="${escapeAttr(os.executionNote || '')}"
-          placeholder="Ex: em andamento, aguardando material, concluído..."
-          class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-400" />
-
-        <button type="button" onclick="handleExecutionSave('${os.id}')"
-          class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-2 rounded-lg text-xs transition cursor-pointer">
-          Salvar Informações
-        </button>
-      </div>
-    </div>
-  `;
-}
-
 async function renderNow() {
   const user = AuthService.getUser();
-  if (!user) return;
+  if (!user || !AuthService.isAdmin()) return;
 
-  const isAdmin = AuthService.isAdmin();
   const allOrders = sortOrdersNewestFirst(await StorageService.getAll());
-  const roleOrders = getOrdersByRole(allOrders);
 
-  const uniqueTeams = [...new Set(allOrders.map(o => o.team))];
-  document.getElementById('teams-list').innerHTML = uniqueTeams.map(t => `<option value="${escapeAttr(t)}">`).join('');
-
-  // Visão exclusiva do Operacional: sem KPIs e sem filtros; apenas OS do responsável agrupadas por dia
-  if (!isAdmin) {
-    const summaryHtml = renderOperationalSummary(user.name, roleOrders);
-
-    if (roleOrders.length === 0) {
-      const emptyHtml = `
-        <div class="space-y-3">
-          ${summaryHtml}
-          <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl text-center text-sm text-slate-400">
-            Nenhuma OS vinculada a <strong class="text-amber-400">${user.name}</strong> no momento.
-          </div>
-        </div>
-      `;
-      tableBody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">Nenhuma OS vinculada a <strong>${user.name}</strong>.</td></tr>`;
-      cardsContainer.innerHTML = emptyHtml;
-      return;
-    }
-
-    const groupedRoleOrders = groupOrdersByDay(roleOrders);
-
-    const opCardsHtml = `
-      ${summaryHtml}
-      ${groupedRoleOrders.map(group => `
-        <div class="space-y-3">
-          <div class="flex items-center justify-between px-1 pt-1">
-            <span class="text-xs font-bold uppercase tracking-wider text-amber-400">${group.label}</span>
-            <span class="text-xs text-slate-400">${group.items.length} OS</span>
-          </div>
-          <div class="space-y-3">
-            ${group.items.map(os => renderOperationalCard(os)).join('')}
-          </div>
-        </div>
-      `).join('')}
-    `;
-
-    cardsContainer.innerHTML = opCardsHtml;
-    tableBody.innerHTML = `
-      <tr>
-        <td colspan="5" class="p-4">
-          <div class="space-y-5">${opCardsHtml}</div>
-        </td>
-      </tr>
-    `;
-    return;
+  const uniqueTeams = [...new Set(allOrders.map(o => o.team).filter(Boolean))];
+  const teamsListEl = document.getElementById('teams-list');
+  if (teamsListEl) {
+    teamsListEl.innerHTML = uniqueTeams.map(t => `<option value="${escapeAttr(t)}">`).join('');
   }
 
-  // Visão da Aryane (Admin): KPIs + filtros + tabela/cards agrupados por dia (hoje acima, ontem abaixo)
   const term = normalizeText(searchInput.value);
   const statusFilter = filterStatus.value;
   const todayKey = getTodayKey();
@@ -574,10 +420,11 @@ async function renderNow() {
   document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(o.status))).length;
 
   const filtered = allOrders.filter(os => {
+    const note = getExecutionNote(os);
     const matchTerm = normalizeText(os.number).includes(term) ||
                       normalizeText(os.team).includes(term) ||
                       normalizeText(os.desc).includes(term) ||
-                      normalizeText(os.executionNote).includes(term);
+                      normalizeText(note).includes(term);
     const matchStatus = statusFilter === 'ALL' || normalizeText(os.status) === normalizeText(statusFilter);
 
     const osDayKey = getDateKey(getOrderDateValue(os));
@@ -602,6 +449,7 @@ async function renderNow() {
 
     const rows = group.items.map(os => {
       const statusColorClass = getStatusColorClass(os.status);
+      const note = getExecutionNote(os);
       return `
         <tr class="hover:bg-slate-800/40 transition">
           <td class="p-3 font-bold text-amber-400">${os.number}</td>
@@ -609,7 +457,7 @@ async function renderNow() {
           <td class="p-3 text-xs text-slate-400">${os.priority}</td>
           <td class="p-3 text-slate-300">
             <div>${os.desc || '-'}</div>
-            ${os.executionNote ? `<div class="text-xs text-amber-300/90 mt-1">Info: ${os.executionNote}</div>` : ''}
+            ${note ? `<div class="text-xs text-amber-300/90 mt-1">Obs: ${note}</div>` : ''}
           </td>
           <td class="p-3">
             <select onchange="handleStatusChange('${os.id}', this.value)"
@@ -637,6 +485,7 @@ async function renderNow() {
 
     const dayCards = group.items.map(os => {
       const statusColorClass = getStatusColorClass(os.status);
+      const note = getExecutionNote(os);
       return `
         <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
           <div class="flex justify-between items-start">
@@ -648,7 +497,7 @@ async function renderNow() {
             <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
           </div>
           ${os.desc ? `<p class="text-xs text-slate-300">${os.desc}</p>` : ''}
-          ${os.executionNote ? `<p class="text-xs text-amber-300/90">Info do responsável: ${os.executionNote}</p>` : ''}
+          ${note ? `<p class="text-xs text-amber-300/90">Obs: ${note}</p>` : ''}
           <div class="flex items-center justify-end pt-2 border-t border-slate-800">
             <select onchange="handleStatusChange('${os.id}', this.value)"
               class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
@@ -722,36 +571,8 @@ form.addEventListener('submit', async (e) => {
   }
 });
 
-window.handleExecutionSave = async (id) => {
-  const allOrders = await StorageService.getAll();
-  const currentOs = allOrders.find(o => o.id === id);
-  if (!currentOs) return;
-
-  const statusEl = document.getElementById(`status-${id}`);
-  const noteEl = document.getElementById(`note-${id}`);
-
-  const requestedStatus = statusEl ? statusEl.value : currentOs.status;
-  const allowedStatuses = getOperationalAllowedStatuses(currentOs.status);
-  const isAllowed = allowedStatuses.some(
-    st => normalizeText(st) === normalizeText(requestedStatus)
-  );
-  const finalStatus = isAllowed ? requestedStatus : currentOs.status;
-
-  try {
-    await StorageService.updateExecution(id, {
-      status: finalStatus,
-      executionNote: noteEl ? noteEl.value.trim() : ''
-    });
-
-    await render({ force: true });
-    showToast('Informações salvas!', 'success');
-  } catch (err) {
-    console.error(err);
-    showToast('Erro ao salvar informações.', 'error');
-  }
-};
-
 window.handleStatusChange = async (id, status) => {
+  if (!AuthService.isAdmin()) return;
   try {
     await StorageService.updateStatus(id, status);
     await render({ force: true });
@@ -809,7 +630,7 @@ btnWhatsapp.addEventListener('click', async () => {
     peopleWithOpen.forEach(([person, group]) => {
       const items = group.open
         .map(o => {
-          const note = o.executionNote ? ` (${o.executionNote})` : '';
+          const note = getExecutionNote(o) ? ` (${getExecutionNote(o)})` : '';
           return `${o.number} [${o.status}]${note}`;
         })
         .join(', ');
@@ -825,7 +646,8 @@ btnWhatsapp.addEventListener('click', async () => {
   if (pending.length > 0) {
     msg += `\n*Acompanhamento / Pendências:*\n`;
     pending.forEach(o => {
-      const extra = o.executionNote ? ` — _${o.executionNote}_` : '';
+      const note = getExecutionNote(o);
+      const extra = note ? ` — _${note}_` : '';
       msg += `- *${o.number}* (${o.team}): ${o.status}${extra}\n`;
     });
   }
@@ -842,9 +664,9 @@ btnWhatsapp.addEventListener('click', async () => {
 btnCsv.addEventListener('click', async () => {
   if (!AuthService.isAdmin()) return;
   const orders = await StorageService.getAll();
-  const header = 'OS;Responsavel;Tipo;Descricao;Status;Info_Responsavel\n';
+  const header = 'OS;Responsavel;Tipo;Descricao;Status;Observacao\n';
   const rows = orders.map(o =>
-    `${o.number};${o.team};${o.priority};${o.desc || ''};${o.status};${o.executionNote || ''}`
+    `${o.number};${o.team};${o.priority};${o.desc || ''};${o.status};${getExecutionNote(o)}`
   ).join('\n');
   const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
   const link = document.createElement('a');
@@ -878,7 +700,7 @@ function subscribeRealtimeUpdates() {
         table: 'ordens_servico'
       },
       async () => {
-        if (!AuthService.getUser()) return;
+        if (!AuthService.getUser() || !AuthService.isAdmin()) return;
         await render();
       }
     )

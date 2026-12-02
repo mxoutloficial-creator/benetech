@@ -1,16 +1,8 @@
 const SUPABASE_URL = 'https://yjazofujwgghgrnrpjug.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_7BtC5V341AwpBzSSFz92Hg_IRZe85cN'; // cole a chave sb_publishable_...
+const SUPABASE_ANON_KEY = 'sb_publishable_7BtC5V341AwpBzSSFz92Hg_IRZe85cN';
 
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const TABLE_NAME = 'ordens_servico';
-
-function normalizeForMatch(value) {
-  return String(value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toLowerCase();
-}
 
 function mapRowToOrder(row) {
   return {
@@ -28,6 +20,8 @@ function mapRowToOrder(row) {
 
 const StorageService = {
   async getAll() {
+    if (!AuthService.isAdmin()) return [];
+
     const { data, error } = await db
       .from(TABLE_NAME)
       .select('*')
@@ -84,29 +78,13 @@ const StorageService = {
   },
 
   async updateExecution(id, { status, executionNote }) {
-    const user = AuthService.getUser();
-    if (!user) return this.getAll();
+    if (!AuthService.isAdmin()) return this.getAll();
 
     const allOrders = await this.getAll();
     const currentOs = allOrders.find(os => os.id === id);
     if (!currentOs) return allOrders;
 
-    let nextStatus = status ?? currentOs.status;
-
-    if (!AuthService.isAdmin()) {
-      const target = normalizeForMatch(user.name);
-      const teamNorm = normalizeForMatch(currentOs.team);
-      if (!teamNorm.includes(target)) return allOrders;
-
-      const allowed = currentOs.status === 'Em Execução'
-        ? ['Em Execução', 'Concluída', 'Entregue']
-        : [currentOs.status];
-
-      if (!allowed.includes(nextStatus)) {
-        nextStatus = currentOs.status;
-      }
-    }
-
+    const nextStatus = status ?? currentOs.status;
     const nextNote = executionNote !== undefined
       ? executionNote
       : (currentOs.executionNote || '');
@@ -121,7 +99,7 @@ const StorageService = {
       .eq('id', id);
 
     if (error) {
-      console.error('Erro ao salvar execução no Supabase:', error);
+      console.error('Erro ao salvar observação/status no Supabase:', error);
       throw error;
     }
 
