@@ -43,6 +43,7 @@ let latestOrdersCache = [];
 let statusChartInstance = null;
 let teamChartInstance = null;
 let lastChartsSignature = '';
+let isSyncingSchedule = false;
 
 function showLoading(message = 'Bem vindo Aryane') {
   loadingCount += 1;
@@ -102,6 +103,63 @@ function normalizeText(value) {
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase();
+}
+
+function getCurrentHour() {
+  return new Date().getHours();
+}
+
+function isConcluidaUnlocked() {
+  return getCurrentHour() >= 14;
+}
+
+function getDefaultNewOrderStatus() {
+  return getCurrentHour() >= 9 ? 'Aguardando' : 'Entregue';
+}
+
+function getEffectiveStatus(status) {
+  if (getCurrentHour() >= 9 && normalizeText(status) === 'entregue') {
+    return 'Aguardando';
+  }
+  return status;
+}
+
+function renderStatusSelectOptions(currentStatus) {
+  const unlocked = isConcluidaUnlocked();
+  return STATUS_OPTIONS.map(st => {
+    const isSelected = normalizeText(currentStatus) === normalizeText(st);
+    const isLockedConcluida = normalizeText(st) === 'concluida' && !unlocked && !isSelected;
+    const label = isLockedConcluida ? `${st} (14h)` : st;
+    return `<option value="${st}" ${isSelected ? 'selected' : ''} ${isLockedConcluida ? 'disabled' : ''}>${label}</option>`;
+  }).join('');
+}
+
+async function applyTimeBasedStatusRules(orders) {
+  if (getCurrentHour() < 9 || isSyncingSchedule) return orders;
+
+  const ordersToMove = orders.filter(os => normalizeText(os.status) === 'entregue');
+  if (ordersToMove.length === 0) return orders;
+
+  isSyncingSchedule = true;
+  try {
+    await Promise.all(
+      ordersToMove.map(os => StorageService.updateStatus(os.id, 'Aguardando'))
+    );
+    return orders.map(os =>
+      normalizeText(os.status) === 'entregue'
+        ? { ...os, status: 'Aguardando' }
+        : os
+    );
+  } catch (err) {
+    console.error('Erro ao atualizar OS automaticamente para Aguardando:', err);
+    return orders.map(os =>
+      normalizeText(os.status) === 'entregue'
+        ? { ...os, status: 'Aguardando' }
+        : os
+    );
+  } finally {
+    isSyncingSchedule = false;
+  }
 }
 
 function getExecutionNote(os) {
@@ -172,22 +230,23 @@ function groupOrdersByDay(orders) {
 }
 
 function isInExecutionStatus(status) {
-  return normalizeText(status) === 'em execucao';
+  return normalizeText(getEffectiveStatus(status)) === 'em execucao';
 }
 
 function isDeliveredOrDoneStatus(status) {
-  const norm = normalizeText(status);
+  const norm = normalizeText(getEffectiveStatus(status));
   return norm === 'concluida' || norm === 'entregue';
 }
 
 function isCompletedStatus(status) {
-  return normalizeText(status) === 'concluida';
+  return normalizeText(getEffectiveStatus(status)) === 'concluida';
 }
 
 function getStatusColorClass(status) {
-  if (STATUS_COLORS[status]) return STATUS_COLORS[status];
+  const effective = getEffectiveStatus(status);
+  if (STATUS_COLORS[effective]) return STATUS_COLORS[effective];
 
-  const norm = normalizeText(status);
+  const norm = normalizeText(effective);
   if (norm === 'em execucao') return STATUS_COLORS['Em Execução'];
   if (norm === 'concluida') return STATUS_COLORS['Concluída'];
   if (norm === 'aguardando') return STATUS_COLORS['Aguardando'];
@@ -274,7 +333,7 @@ function renderDashboardCharts(orders) {
   if (!statusCanvas || !teamCanvas) return;
 
   const statusCounts = STATUS_OPTIONS.map(st =>
-    orders.filter(o => normalizeText(o.status) === normalizeText(st)).length
+    orders.filter(o => normalizeText(getEffectiveStatus(o.status)) === normalizeText(st)).length
   );
 
   const teamMap = orders.reduce((acc, os) => {
@@ -562,7 +621,8 @@ async function runFifteenHourNotices() {
   const reminderKey = getTodayReminderKey();
   if (localStorage.getItem(reminderKey) === 'true') return;
 
-  const allOrders = await StorageService.getAll();
+  const rawOrders = await StorageService.getAll();
+  const allOrders = await applyTimeBasedStatusRules(rawOrders);
 
   const byPerson = allOrders.reduce((acc, os) => {
     const person = (os.team || 'Sem responsável').trim();
@@ -606,10 +666,16 @@ async function runFifteenHourNotices() {
 }
 
 function startFifteenHourScheduler() {
-  setInterval(() => {
+  setInterval(async () => {
     const now = new Date();
+    if (now.getHours() === 9 && now.getMinutes() === 0) {
+      await render({ force: true });
+    }
+    if (now.getHours() === 14 && now.getMinutes() === 0) {
+      await render({ force: true });
+    }
     if (now.getHours() === REMINDER_HOUR && now.getMinutes() === REMINDER_MINUTE) {
-      runFifteenHourNotices();
+      await runFifteenHourNotices();
     }
   }, 30000);
 }
@@ -683,7 +749,8 @@ async function renderNow() {
   const user = AuthService.getUser();
   if (!user || !AuthService.isAdmin()) return;
 
-  const allOrders = sortOrdersNewestFirst(await StorageService.getAll());
+  const rawOrders = sortOrdersNewestFirst(await StorageService.getAll());
+  const allOrders = await applyTimeBasedStatusRules(rawOrders);
   latestOrdersCache = allOrders;
 
   const uniqueTeams = [...new Set(allOrders.map(o => o.team).filter(Boolean))];
@@ -700,23 +767,24 @@ async function renderNow() {
   document.getElementById('kpi-total').textContent = allOrders.length;
   document.getElementById('kpi-running').textContent = allOrders.filter(o => isInExecutionStatus(o.status)).length;
   document.getElementById('kpi-done').textContent = allOrders.filter(o => isCompletedStatus(o.status)).length;
-  document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(o.status))).length;
+  document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(getEffectiveStatus(o.status)))).length;
 
   renderDashboardCharts(allOrders);
 
   const filtered = allOrders.filter(os => {
     const note = getExecutionNote(os);
+    const effectiveStatus = getEffectiveStatus(os.status);
     const matchTerm = normalizeText(os.number).includes(term) ||
                       normalizeText(os.team).includes(term) ||
                       normalizeText(os.desc).includes(term) ||
                       normalizeText(note).includes(term);
-    const matchStatus = statusFilter === 'ALL' || normalizeText(os.status) === normalizeText(statusFilter);
+    const matchStatus = statusFilter === 'ALL' || normalizeText(effectiveStatus) === normalizeText(statusFilter);
 
     const osDayKey = getDateKey(getOrderDateValue(os));
     let matchQuick = true;
     if (quickPeriodFilter === 'TODAY') matchQuick = osDayKey === todayKey;
     if (quickPeriodFilter === 'YESTERDAY') matchQuick = osDayKey === yesterdayKey;
-    if (quickPeriodFilter === 'OPEN') matchQuick = !isDeliveredOrDoneStatus(os.status);
+    if (quickPeriodFilter === 'OPEN') matchQuick = !isDeliveredOrDoneStatus(effectiveStatus);
 
     return matchTerm && matchStatus && matchQuick;
   });
@@ -733,7 +801,8 @@ async function renderNow() {
     `;
 
     const rows = group.items.map(os => {
-      const statusColorClass = getStatusColorClass(os.status);
+      const effectiveStatus = getEffectiveStatus(os.status);
+      const statusColorClass = getStatusColorClass(effectiveStatus);
       const note = getExecutionNote(os);
       return `
         <tr class="hover:bg-slate-800/40 transition">
@@ -747,7 +816,7 @@ async function renderNow() {
           <td class="p-3">
             <select onchange="handleStatusChange('${os.id}', this.value)"
               class="text-xs font-medium px-2.5 py-1 rounded-lg border ${statusColorClass} focus:outline-none">
-              ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+              ${renderStatusSelectOptions(effectiveStatus)}
             </select>
           </td>
           <td class="p-3 text-right">
@@ -769,7 +838,8 @@ async function renderNow() {
     `;
 
     const dayCards = group.items.map(os => {
-      const statusColorClass = getStatusColorClass(os.status);
+      const effectiveStatus = getEffectiveStatus(os.status);
+      const statusColorClass = getStatusColorClass(effectiveStatus);
       const note = getExecutionNote(os);
       return `
         <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
@@ -786,7 +856,7 @@ async function renderNow() {
           <div class="flex items-center justify-end pt-2 border-t border-slate-800">
             <select onchange="handleStatusChange('${os.id}', this.value)"
               class="text-base sm:text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
-              ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+              ${renderStatusSelectOptions(effectiveStatus)}
             </select>
           </div>
         </div>
@@ -832,6 +902,7 @@ form.addEventListener('submit', async (e) => {
   const teamInput = document.getElementById('os-team');
   const priorityInput = document.getElementById('os-priority');
   const descInput = document.getElementById('os-desc');
+  const initialStatus = getDefaultNewOrderStatus();
 
   try {
     await StorageService.add({
@@ -840,7 +911,7 @@ form.addEventListener('submit', async (e) => {
       team: teamInput.value.trim(),
       priority: priorityInput.value,
       desc: descInput.value.trim(),
-      status: 'Entregue',
+      status: initialStatus,
       executionNote: '',
       createdAt: new Date().toISOString()
     });
@@ -849,7 +920,7 @@ form.addEventListener('submit', async (e) => {
     descInput.value = '';
     numberInput.focus();
     await render({ force: true });
-    showToast('OS entregue e registrada com sucesso.', 'success');
+    showToast(`OS registrada como "${initialStatus}".`, 'success');
   } catch (err) {
     console.error(err);
     showToast('Erro ao salvar OS no banco de dados.', 'error');
@@ -858,6 +929,12 @@ form.addEventListener('submit', async (e) => {
 
 window.handleStatusChange = async (id, status) => {
   if (!AuthService.isAdmin()) return;
+  if (normalizeText(status) === 'concluida' && !isConcluidaUnlocked()) {
+    showToast('A opção "Concluída" só libera a partir das 14h.', 'info');
+    await render({ force: true });
+    return;
+  }
+
   try {
     await StorageService.updateStatus(id, status);
     await render({ force: true });
@@ -884,7 +961,8 @@ window.handleDelete = async (id) => {
 
 btnWhatsapp.addEventListener('click', async () => {
   if (!AuthService.isAdmin()) return;
-  const orders = await StorageService.getAll();
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
   const completedCount = orders.filter(o => isCompletedStatus(o.status)).length;
   const deliveredCount = orders.filter(o => isDeliveredOrDoneStatus(o.status)).length;
   const pending = orders.filter(o => !isDeliveredOrDoneStatus(o.status));
@@ -916,7 +994,7 @@ btnWhatsapp.addEventListener('click', async () => {
       const items = group.open
         .map(o => {
           const note = getExecutionNote(o) ? ` (${getExecutionNote(o)})` : '';
-          return `${o.number} [${o.status}]${note}`;
+          return `${o.number} [${getEffectiveStatus(o.status)}]${note}`;
         })
         .join(', ');
       msg += `- *${person}*: ${items}\n`;
@@ -939,10 +1017,11 @@ btnWhatsapp.addEventListener('click', async () => {
 
 btnCsv.addEventListener('click', async () => {
   if (!AuthService.isAdmin()) return;
-  const orders = await StorageService.getAll();
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
   const header = 'OS;Responsavel;Tipo;Descricao;Status;Observacao\n';
   const rows = orders.map(o =>
-    `${o.number};${o.team};${o.priority};${o.desc || ''};${o.status};${getExecutionNote(o)}`
+    `${o.number};${o.team};${o.priority};${o.desc || ''};${getEffectiveStatus(o.status)};${getExecutionNote(o)}`
   ).join('\n');
   const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
   const link = document.createElement('a');
