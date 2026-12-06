@@ -42,6 +42,7 @@ let dashboardVisible = true;
 let latestOrdersCache = [];
 let statusChartInstance = null;
 let teamChartInstance = null;
+let lastChartsSignature = '';
 
 function showLoading(message = 'Bem vindo Aryane') {
   loadingCount += 1;
@@ -214,6 +215,7 @@ function ensureDashboardUI() {
       toggleBtn.classList.toggle('ring-1', dashboardVisible);
       toggleBtn.classList.toggle('ring-amber-400', dashboardVisible);
       if (dashboardVisible) {
+        lastChartsSignature = '';
         renderDashboardCharts(latestOrdersCache);
       }
     });
@@ -225,22 +227,22 @@ function ensureDashboardUI() {
     section.id = 'dashboard-section';
     section.className = 'grid grid-cols-1 lg:grid-cols-2 gap-4';
     section.innerHTML = `
-      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
-        <div class="flex items-center justify-between">
+      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3 min-w-0">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
           <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">Distribuição por Status</h2>
           <span id="dash-completion-rate" class="text-xs font-semibold text-emerald-400">0% concluídas</span>
         </div>
-        <div class="relative h-56">
+        <div class="relative h-60 w-full">
           <canvas id="chart-status"></canvas>
         </div>
       </div>
 
-      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3">
-        <div class="flex items-center justify-between">
+      <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl space-y-3 min-w-0">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
           <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">OS por Responsável / Equipe</h2>
           <span class="text-xs text-slate-400">Em aberto vs. Entregues/Concluídas</span>
         </div>
-        <div class="relative h-56">
+        <div class="relative h-64 w-full">
           <canvas id="chart-team"></canvas>
         </div>
       </div>
@@ -265,7 +267,7 @@ function renderDashboardCharts(orders) {
     completionEl.textContent = `${rate}% entregues/concluídas`;
   }
 
-  if (typeof Chart === 'undefined') return;
+  if (typeof Chart === 'undefined' || !dashboardVisible) return;
 
   const statusCanvas = document.getElementById('chart-status');
   const teamCanvas = document.getElementById('chart-team');
@@ -289,6 +291,21 @@ function renderDashboardCharts(orders) {
   const teamLabels = Object.keys(teamMap);
   const teamOpenData = teamLabels.map(t => teamMap[t].open);
   const teamDoneData = teamLabels.map(t => teamMap[t].done);
+
+  const signature = JSON.stringify({
+    statusCounts,
+    teamLabels,
+    teamOpenData,
+    teamDoneData,
+    narrow: window.innerWidth < 640
+  });
+
+  if (signature === lastChartsSignature && statusChartInstance && teamChartInstance) {
+    return;
+  }
+  lastChartsSignature = signature;
+
+  const isNarrow = window.innerWidth < 640;
 
   if (statusChartInstance) {
     statusChartInstance.destroy();
@@ -315,8 +332,13 @@ function renderDashboardCharts(orders) {
       maintainAspectRatio: false,
       plugins: {
         legend: {
-          position: 'right',
-          labels: { color: '#cbd5e1', font: { size: 11 }, boxWidth: 12 }
+          position: isNarrow ? 'bottom' : 'right',
+          labels: {
+            color: '#cbd5e1',
+            font: { size: isNarrow ? 10 : 11 },
+            boxWidth: 12,
+            padding: 10
+          }
         }
       }
     }
@@ -330,8 +352,9 @@ function renderDashboardCharts(orders) {
       const yScale = scales.y;
       if (!xScale || !yScale) return;
 
-      const barWidth = 34;
-      const gap = 8;
+      const count = Math.max(1, teamLabels.length);
+      const barWidth = isNarrow ? Math.min(24, Math.max(14, Math.floor(140 / count))) : 32;
+      const gap = isNarrow ? 4 : 8;
       const radius = 6;
 
       function drawRoundedBar(x, y, width, height, color) {
@@ -402,20 +425,32 @@ function renderDashboardCharts(orders) {
       scales: {
         x: {
           offset: true,
-          ticks: { color: '#cbd5e1', font: { size: 11 } },
+          ticks: {
+            color: '#cbd5e1',
+            font: { size: isNarrow ? 10 : 11 },
+            maxRotation: isNarrow ? 25 : 15,
+            minRotation: 0,
+            autoSkip: false,
+            padding: 4
+          },
           grid: { color: '#1e293b' }
         },
         y: {
           beginAtZero: true,
           suggestedMax: Math.max(1, ...teamOpenData, ...teamDoneData),
-          ticks: { color: '#cbd5e1', stepSize: 1, font: { size: 11 } },
+          ticks: { color: '#cbd5e1', stepSize: 1, font: { size: isNarrow ? 10 : 11 } },
           grid: { color: '#1e293b' }
         }
       },
       plugins: {
         legend: {
           align: 'center',
-          labels: { color: '#cbd5e1', font: { size: 11 }, boxWidth: 12 }
+          labels: {
+            color: '#cbd5e1',
+            font: { size: isNarrow ? 10 : 11 },
+            boxWidth: 12,
+            padding: 10
+          }
         },
         tooltip: {
           callbacks: {
@@ -431,6 +466,12 @@ function renderDashboardCharts(orders) {
     plugins: [centerBarsPlugin]
   });
 }
+
+window.addEventListener('resize', () => {
+  if (dashboardVisible && latestOrdersCache.length > 0) {
+    renderDashboardCharts(latestOrdersCache);
+  }
+});
 
 function ensureQuickFilterBar() {
   if (!filtersSection || document.getElementById('quick-period-bar')) return;
@@ -744,7 +785,7 @@ async function renderNow() {
           ${note ? `<p class="text-xs text-amber-300/90">Obs: ${note}</p>` : ''}
           <div class="flex items-center justify-end pt-2 border-t border-slate-800">
             <select onchange="handleStatusChange('${os.id}', this.value)"
-              class="text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
+              class="text-base sm:text-xs font-medium px-2.5 py-1.5 rounded-lg border ${statusColorClass}">
               ${STATUS_OPTIONS.map(st => `<option value="${st}" ${os.status === st ? 'selected' : ''}>${st}</option>`).join('')}
             </select>
           </div>
