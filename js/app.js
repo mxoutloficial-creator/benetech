@@ -21,14 +21,13 @@ const cardsContainer = document.getElementById('os-cards-container');
 const searchInput = document.getElementById('search-input');
 const filterStatus = document.getElementById('filter-status');
 
-const STATUS_OPTIONS = ['Entregue', 'Em Execução', 'Aguardando', 'Concluída', 'Pendente'];
+const STATUS_OPTIONS = ['Entregue', 'Aguardando', 'Pendente', 'Concluída'];
 
 const STATUS_COLORS = {
   'Entregue': 'bg-slate-800 text-slate-200 border-slate-600',
-  'Em Execução': 'bg-blue-950 text-blue-300 border-blue-700',
   'Aguardando': 'bg-purple-950 text-purple-300 border-purple-700',
-  'Concluída': 'bg-emerald-950 text-emerald-300 border-emerald-700',
-  'Pendente': 'bg-amber-950 text-amber-300 border-amber-700'
+  'Pendente': 'bg-amber-950 text-amber-300 border-amber-700',
+  'Concluída': 'bg-emerald-950 text-emerald-300 border-emerald-700'
 };
 
 const DEFAULT_STATUS_COLOR = 'bg-slate-800 text-slate-200 border-slate-600';
@@ -105,20 +104,31 @@ function normalizeText(value) {
     .toLowerCase();
 }
 
+function isWeekday() {
+  const day = new Date().getDay(); // 0 = Domingo ... 6 = Sábado
+  return day >= 1 && day <= 5;
+}
+
 function getCurrentHour() {
   return new Date().getHours();
 }
 
 function isConcluidaUnlocked() {
+  if (!isWeekday()) return true;
   return getCurrentHour() >= 14;
 }
 
 function getDefaultNewOrderStatus() {
+  if (!isWeekday()) return 'Entregue';
   return getCurrentHour() >= 9 ? 'Aguardando' : 'Entregue';
 }
 
 function getEffectiveStatus(status) {
-  if (getCurrentHour() >= 9 && normalizeText(status) === 'entregue') {
+  const norm = normalizeText(status);
+  if (isWeekday() && getCurrentHour() >= 9 && norm === 'entregue') {
+    return 'Aguardando';
+  }
+  if (norm === 'em execucao') {
     return 'Aguardando';
   }
   return status;
@@ -135,7 +145,7 @@ function renderStatusSelectOptions(currentStatus) {
 }
 
 async function applyTimeBasedStatusRules(orders) {
-  if (getCurrentHour() < 9 || isSyncingSchedule) return orders;
+  if (!isWeekday() || getCurrentHour() < 9 || isSyncingSchedule) return orders;
 
   const ordersToMove = orders.filter(os => normalizeText(os.status) === 'entregue');
   if (ordersToMove.length === 0) return orders;
@@ -229,10 +239,6 @@ function groupOrdersByDay(orders) {
   return groups;
 }
 
-function isInExecutionStatus(status) {
-  return normalizeText(getEffectiveStatus(status)) === 'em execucao';
-}
-
 function isDeliveredOrDoneStatus(status) {
   const norm = normalizeText(getEffectiveStatus(status));
   return norm === 'concluida' || norm === 'entregue';
@@ -247,7 +253,6 @@ function getStatusColorClass(status) {
   if (STATUS_COLORS[effective]) return STATUS_COLORS[effective];
 
   const norm = normalizeText(effective);
-  if (norm === 'em execucao') return STATUS_COLORS['Em Execução'];
   if (norm === 'concluida') return STATUS_COLORS['Concluída'];
   if (norm === 'aguardando') return STATUS_COLORS['Aguardando'];
   if (norm === 'pendente') return STATUS_COLORS['Pendente'];
@@ -381,7 +386,7 @@ function renderDashboardCharts(orders) {
       labels: STATUS_OPTIONS,
       datasets: [{
         data: statusCounts,
-        backgroundColor: ['#475569', '#2563eb', '#9333ea', '#059669', '#d97706'],
+        backgroundColor: ['#475569', '#9333ea', '#d97706', '#059669'],
         borderColor: '#0f172a',
         borderWidth: 2
       }]
@@ -668,10 +673,7 @@ async function runFifteenHourNotices() {
 function startFifteenHourScheduler() {
   setInterval(async () => {
     const now = new Date();
-    if (now.getHours() === 9 && now.getMinutes() === 0) {
-      await render({ force: true });
-    }
-    if (now.getHours() === 14 && now.getMinutes() === 0) {
+    if (isWeekday() && ((now.getHours() === 9 && now.getMinutes() === 0) || (now.getHours() === 14 && now.getMinutes() === 0))) {
       await render({ force: true });
     }
     if (now.getHours() === REMINDER_HOUR && now.getMinutes() === REMINDER_MINUTE) {
@@ -765,9 +767,9 @@ async function renderNow() {
   const yesterdayKey = getYesterdayKey();
 
   document.getElementById('kpi-total').textContent = allOrders.length;
-  document.getElementById('kpi-running').textContent = allOrders.filter(o => isInExecutionStatus(o.status)).length;
+  document.getElementById('kpi-running').textContent = allOrders.filter(o => normalizeText(getEffectiveStatus(o.status)) === 'aguardando').length;
   document.getElementById('kpi-done').textContent = allOrders.filter(o => isCompletedStatus(o.status)).length;
-  document.getElementById('kpi-pending').textContent = allOrders.filter(o => ['pendente', 'aguardando'].includes(normalizeText(getEffectiveStatus(o.status)))).length;
+  document.getElementById('kpi-pending').textContent = allOrders.filter(o => normalizeText(getEffectiveStatus(o.status)) === 'pendente').length;
 
   renderDashboardCharts(allOrders);
 
@@ -930,7 +932,7 @@ form.addEventListener('submit', async (e) => {
 window.handleStatusChange = async (id, status) => {
   if (!AuthService.isAdmin()) return;
   if (normalizeText(status) === 'concluida' && !isConcluidaUnlocked()) {
-    showToast('A opção "Concluída" só libera a partir das 14h.', 'info');
+    showToast('A opção "Concluída" só libera a partir das 14h em dias de semana.', 'info');
     await render({ force: true });
     return;
   }
