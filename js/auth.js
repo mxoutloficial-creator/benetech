@@ -1,62 +1,75 @@
-const SESSION_KEY = 'operacional_os_session';
+const DEFAULT_LOGIN_DOMAIN = '@benetech.com';
+let currentSessionUser = null;
 
-const USERS = [
-  { username: 'aryane', password: '123', name: 'Aryane', role: 'admin' }
-];
+function resolveEmail(usernameInput) {
+  const clean = String(usernameInput || '').trim().toLowerCase();
+  if (!clean) return '';
+  return clean.includes('@') ? clean : `${clean}${DEFAULT_LOGIN_DOMAIN}`;
+}
+
+function buildUserProfile(supaUser) {
+  if (!supaUser) return null;
+  const email = supaUser.email || '';
+  const rawName = supaUser.user_metadata?.name || email.split('@')[0] || 'Gestão';
+  const formattedName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+
+  return {
+    id: supaUser.id,
+    email,
+    name: formattedName,
+    role: 'admin'
+  };
+}
 
 const AuthService = {
-  login(username, password) {
-    const found = USERS.find(
-      u =>
-        u.username.toLowerCase() === String(username || '').trim().toLowerCase() &&
-        u.password === password &&
-        u.role === 'admin'
-    );
+  async login(username, password) {
+    if (typeof db === 'undefined' || !db.auth) {
+      return { ok: false, error: 'Serviço de autenticação indisponível.' };
+    }
 
-    if (!found) {
+    const email = resolveEmail(username);
+    const { data, error } = await db.auth.signInWithPassword({
+      email,
+      password
+    });
+
+    if (error || !data?.user) {
+      currentSessionUser = null;
       return { ok: false, error: 'Acesso restrito à gestão. Usuário ou senha incorretos.' };
     }
 
-    localStorage.setItem(
-      SESSION_KEY,
-      JSON.stringify({
-        username: found.username,
-        name: found.name,
-        role: found.role,
-        loggedAt: new Date().toISOString()
-      })
-    );
-
-    return { ok: true };
+    currentSessionUser = buildUserProfile(data.user);
+    return { ok: true, user: currentSessionUser };
   },
 
-  logout() {
-    localStorage.removeItem(SESSION_KEY);
-  },
-
-  getUser() {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.role === 'admin') {
-        return parsed;
-      }
-      localStorage.removeItem(SESSION_KEY);
-      return null;
-    } catch {
-      localStorage.removeItem(SESSION_KEY);
-      return null;
+  async logout() {
+    currentSessionUser = null;
+    if (typeof db !== 'undefined' && db.auth) {
+      await db.auth.signOut();
     }
   },
 
-  isAuthenticated() {
+  async getUser() {
+    if (typeof db === 'undefined' || !db.auth) return null;
+
+    if (currentSessionUser) return currentSessionUser;
+
+    const { data, error } = await db.auth.getSession();
+    if (error || !data?.session?.user) {
+      currentSessionUser = null;
+      return null;
+    }
+
+    currentSessionUser = buildUserProfile(data.session.user);
+    return currentSessionUser;
+  },
+
+  async isAuthenticated() {
     return this.isAdmin();
   },
 
-  isAdmin() {
-    const user = this.getUser();
+  async isAdmin() {
+    const user = await this.getUser();
     return Boolean(user && user.role === 'admin');
   }
 };
