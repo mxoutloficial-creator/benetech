@@ -620,8 +620,8 @@ async function sendSystemNotification(title, body, isCongrats = false) {
 }
 
 async function runFifteenHourNotices() {
-  const user = AuthService.getUser();
-  if (!user || !AuthService.isAdmin()) return;
+  const user = await AuthService.getUser();
+  if (!user || !(await AuthService.isAdmin())) return;
 
   const reminderKey = getTodayReminderKey();
   if (localStorage.getItem(reminderKey) === 'true') return;
@@ -683,9 +683,9 @@ function startFifteenHourScheduler() {
 }
 
 async function syncAuthView() {
-  const user = AuthService.getUser();
+  const user = await AuthService.getUser();
 
-  if (user && AuthService.isAdmin()) {
+  if (user && (await AuthService.isAdmin())) {
     loginView.classList.add('hidden');
     appView.classList.remove('hidden');
 
@@ -704,7 +704,7 @@ async function syncAuthView() {
     subscribeRealtimeUpdates();
   } else {
     if (user) {
-      AuthService.logout();
+      await AuthService.logout();
     }
 
     appView.classList.add('hidden');
@@ -727,29 +727,29 @@ loginForm.addEventListener('submit', async (e) => {
   const userInput = document.getElementById('username').value.trim();
   const passInput = document.getElementById('password').value;
 
-  const result = AuthService.login(userInput, passInput, '');
+  const result = await AuthService.login(userInput, passInput, '');
 
-  if (result && result.ok && AuthService.isAdmin()) {
+  if (result && result.ok && (await AuthService.isAdmin())) {
     loginForm.reset();
     loginError.classList.add('hidden');
     await syncAuthView();
   } else {
     if (result && result.ok) {
-      AuthService.logout();
+      await AuthService.logout();
     }
-    loginError.textContent = 'Acesso restrito à gestão.';
+    loginError.textContent = result?.error || 'Acesso restrito à gestão.';
     loginError.classList.remove('hidden');
   }
 });
 
-btnLogout.addEventListener('click', () => {
-  AuthService.logout();
-  syncAuthView();
+btnLogout.addEventListener('click', async () => {
+  await AuthService.logout();
+  await syncAuthView();
 });
 
 async function renderNow() {
-  const user = AuthService.getUser();
-  if (!user || !AuthService.isAdmin()) return;
+  const user = await AuthService.getUser();
+  if (!user || !(await AuthService.isAdmin())) return;
 
   const rawOrders = sortOrdersNewestFirst(await StorageService.getAll());
   const allOrders = await applyTimeBasedStatusRules(rawOrders);
@@ -898,7 +898,7 @@ async function render({ force = false } = {}) {
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!AuthService.isAdmin()) return;
+  if (!(await AuthService.isAdmin())) return;
 
   const numberInput = document.getElementById('os-number');
   const teamInput = document.getElementById('os-team');
@@ -930,7 +930,7 @@ form.addEventListener('submit', async (e) => {
 });
 
 window.handleStatusChange = async (id, status) => {
-  if (!AuthService.isAdmin()) return;
+  if (!(await AuthService.isAdmin())) return;
   if (normalizeText(status) === 'concluida' && !isConcluidaUnlocked()) {
     showToast('A opção "Concluída" só libera a partir das 14h em dias de semana.', 'info');
     await render({ force: true });
@@ -948,7 +948,7 @@ window.handleStatusChange = async (id, status) => {
 };
 
 window.handleDelete = async (id) => {
-  if (!AuthService.isAdmin()) return;
+  if (!(await AuthService.isAdmin())) return;
   if (confirm('Remover esta OS do controle?')) {
     try {
       await StorageService.remove(id);
@@ -962,7 +962,7 @@ window.handleDelete = async (id) => {
 };
 
 btnWhatsapp.addEventListener('click', async () => {
-  if (!AuthService.isAdmin()) return;
+  if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
   const completedCount = orders.filter(o => isCompletedStatus(o.status)).length;
@@ -1018,7 +1018,7 @@ btnWhatsapp.addEventListener('click', async () => {
 });
 
 btnCsv.addEventListener('click', async () => {
-  if (!AuthService.isAdmin()) return;
+  if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
   const header = 'OS;Responsavel;Tipo;Descricao;Status;Observacao\n';
@@ -1057,7 +1057,7 @@ function subscribeRealtimeUpdates() {
         table: 'ordens_servico'
       },
       async () => {
-        if (!AuthService.getUser() || !AuthService.isAdmin()) return;
+        if (!(await AuthService.getUser()) || !(await AuthService.isAdmin())) return;
         await render();
       }
     )
