@@ -20,7 +20,7 @@ function mapRowToOrder(row) {
 
 const StorageService = {
   async getAll() {
-    if (!AuthService.isAdmin()) return [];
+    if (!(await AuthService.isAdmin())) return [];
 
     const { data, error } = await db
       .from(TABLE_NAME)
@@ -36,7 +36,7 @@ const StorageService = {
   },
 
   async add(order) {
-    if (!AuthService.isAdmin()) return this.getAll();
+    if (!(await AuthService.isAdmin())) return this.getAll();
 
     const payload = {
       id: order.id,
@@ -59,7 +59,7 @@ const StorageService = {
   },
 
   async updateStatus(id, newStatus) {
-    if (!AuthService.isAdmin()) return this.getAll();
+    if (!(await AuthService.isAdmin())) return this.getAll();
 
     const { error } = await db
       .from(TABLE_NAME)
@@ -78,7 +78,7 @@ const StorageService = {
   },
 
   async updateExecution(id, { status, executionNote }) {
-    if (!AuthService.isAdmin()) return this.getAll();
+    if (!(await AuthService.isAdmin())) return this.getAll();
 
     const allOrders = await this.getAll();
     const currentOs = allOrders.find(os => os.id === id);
@@ -107,7 +107,7 @@ const StorageService = {
   },
 
   async remove(id) {
-    if (!AuthService.isAdmin()) return this.getAll();
+    if (!(await AuthService.isAdmin())) return this.getAll();
 
     const { error } = await db.from(TABLE_NAME).delete().eq('id', id);
     if (error) {
