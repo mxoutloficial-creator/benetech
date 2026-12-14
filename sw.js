@@ -6,13 +6,20 @@ const STATIC_ASSETS = [
   './assets/OIP.webp',
   './js/storage.js',
   './js/auth.js',
-  './js/utils.js',
   './js/app.js'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {})
+    caches.open(CACHE_NAME).then(async (cache) => {
+      for (const asset of STATIC_ASSETS) {
+        try {
+          await cache.add(asset);
+        } catch (err) {
+          console.warn('Não foi possível cachear:', asset, err);
+        }
+      }
+    })
   );
   self.skipWaiting();
 });
@@ -34,8 +41,6 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-
-  // Não intercepta chamadas da API do Supabase
   if (url.hostname.includes('supabase.co')) return;
 
   event.respondWith(
