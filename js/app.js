@@ -1048,3 +1048,11 @@ async function initApp() {
 }
 
 initApp();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.error('Erro ao registrar Service Worker:', err);
+    });
+  });
+}
