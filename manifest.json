@@ -1,0 +1,21 @@
+{
+  "name": "Controle de OS • BENETECH",
+  "short_name": "OS BENETECH",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./assets/OIP.webp",
+      "sizes": "192x192",
+      "type": "image/webp"
+    },
+    {
+      "src": "./assets/OIP.webp",
+      "sizes": "512x512",
+      "type": "image/webp"
+    }
+  ]
+}

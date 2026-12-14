@@ -1,7 +1,8 @@
-const CACHE_NAME = 'benetech-os-v1';
+const CACHE_NAME = 'benetech-os-v2';
 const STATIC_ASSETS = [
   './',
   './index.html',
+  './manifest.json',
   './css/style.css',
   './assets/OIP.webp',
   './js/storage.js',
@@ -16,7 +17,7 @@ self.addEventListener('install', (event) => {
         try {
           await cache.add(asset);
         } catch (err) {
-          console.warn('Não foi possível cachear:', asset, err);
+          console.warn('Falha ao cachear:', asset, err);
         }
       }
     })
@@ -47,7 +48,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(event.request).then((cachedResponse) => {
       const networkFetch = fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.ok) {
+          if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, clone);

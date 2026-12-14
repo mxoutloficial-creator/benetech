@@ -59,13 +59,76 @@ function writeQueue(queue) {
   }
 }
 
+function compactQueue(queue) {
+  const result = [];
+  const indexById = new Map();
+
+  for (const op of queue) {
+    if (!op || !op.id) {
+      result.push(op);
+      continue;
+    }
+
+    const existingIdx = indexById.get(op.id);
+    if (existingIdx === undefined) {
+      indexById.set(op.id, result.length);
+      result.push(op);
+      continue;
+    }
+
+    const prev = result[existingIdx];
+
+    if (op.type === 'REMOVE') {
+      if (prev.type === 'ADD') {
+        result[existingIdx] = null;
+        indexById.delete(op.id);
+      } else {
+        result[existingIdx] = op;
+      }
+      continue;
+    }
+
+    if (prev.type === 'ADD' && (op.type === 'UPDATE_STATUS' || op.type === 'UPDATE_EXECUTION')) {
+      result[existingIdx] = {
+        ...prev,
+        payload: {
+          ...prev.payload,
+          status: op.status ?? prev.payload.status,
+          execution_note: op.executionNote !== undefined ? op.executionNote : prev.payload.execution_note,
+          updated_at: op.updatedAt || new Date().toISOString()
+        }
+      };
+      continue;
+    }
+
+    if (
+      (prev.type === 'UPDATE_STATUS' || prev.type === 'UPDATE_EXECUTION') &&
+      (op.type === 'UPDATE_STATUS' || op.type === 'UPDATE_EXECUTION')
+    ) {
+      result[existingIdx] = {
+        type: 'UPDATE_EXECUTION',
+        id: op.id,
+        status: op.status ?? prev.status,
+        executionNote: op.executionNote !== undefined ? op.executionNote : (prev.executionNote ?? ''),
+        updatedAt: op.updatedAt || new Date().toISOString(),
+        queuedAt: op.queuedAt || prev.queuedAt
+      };
+      continue;
+    }
+
+    result[existingIdx] = op;
+  }
+
+  return result.filter(Boolean);
+}
+
 function enqueueOperation(op) {
   const queue = readQueue();
   queue.push({
     ...op,
     queuedAt: new Date().toISOString()
   });
-  writeQueue(queue);
+  writeQueue(compactQueue(queue));
 }
 
 function isNetworkError(err) {
@@ -124,7 +187,8 @@ async function flushOfflineQueue() {
   if (isFlushingQueue || !navigator.onLine) return;
   if (!(await AuthService.isAdmin())) return;
 
-  const queue = readQueue();
+  const queue = compactQueue(readQueue());
+  writeQueue(queue);
   if (queue.length === 0) return;
 
   isFlushingQueue = true;
@@ -151,6 +215,9 @@ async function flushOfflineQueue() {
 
 window.addEventListener('online', async () => {
   await flushOfflineQueue();
+  if (typeof subscribeRealtimeUpdates === 'function') {
+    subscribeRealtimeUpdates();
+  }
   if (typeof render === 'function') {
     await render({ force: true });
   }
@@ -212,7 +279,7 @@ const StorageService = {
     if (!navigator.onLine) {
       const nextCache = [optimisticOrder, ...readCachedOrders()];
       writeCachedOrders(nextCache);
-      enqueueOperation({ type: 'ADD', payload });
+      enqueueOperation({ type: 'ADD', id: order.id, payload });
       return nextCache;
     }
 
@@ -221,7 +288,7 @@ const StorageService = {
       if (isNetworkError(error)) {
         const nextCache = [optimisticOrder, ...readCachedOrders()];
         writeCachedOrders(nextCache);
-        enqueueOperation({ type: 'ADD', payload });
+        enqueueOperation({ type: 'ADD', id: order.id, payload });
         return nextCache;
       }
       console.error('Erro ao cadastrar OS no Supabase:', error);
@@ -264,7 +331,8 @@ const StorageService = {
       throw error;
     }
 
-    return this.getAll();
+    writeCachedOrders(nextCache);
+    return nextCache;
   },
 
   async updateExecution(id, { status, executionNote }) {
@@ -323,7 +391,8 @@ const StorageService = {
       throw error;
     }
 
-    return this.getAll();
+    writeCachedOrders(nextCache);
+    return nextCache;
   },
 
   async remove(id) {
@@ -348,6 +417,7 @@ const StorageService = {
       throw error;
     }
 
-    return this.getAll();
+    writeCachedOrders(nextCache);
+    return nextCache;
   }
 };
