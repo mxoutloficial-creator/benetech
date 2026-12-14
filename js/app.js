@@ -125,9 +125,6 @@ function getDefaultNewOrderStatus() {
 
 function getEffectiveStatus(status) {
   const norm = normalizeText(status);
-  if (isWeekday() && getCurrentHour() >= 9 && norm === 'entregue') {
-    return 'Aguardando';
-  }
   if (norm === 'em execucao') {
     return 'Aguardando';
   }
@@ -145,31 +142,7 @@ function renderStatusSelectOptions(currentStatus) {
 }
 
 async function applyTimeBasedStatusRules(orders) {
-  if (!isWeekday() || getCurrentHour() < 9 || isSyncingSchedule) return orders;
-
-  const ordersToMove = orders.filter(os => normalizeText(os.status) === 'entregue');
-  if (ordersToMove.length === 0) return orders;
-
-  isSyncingSchedule = true;
-  try {
-    await Promise.all(
-      ordersToMove.map(os => StorageService.updateStatus(os.id, 'Aguardando'))
-    );
-    return orders.map(os =>
-      normalizeText(os.status) === 'entregue'
-        ? { ...os, status: 'Aguardando' }
-        : os
-    );
-  } catch (err) {
-    console.error('Erro ao atualizar OS automaticamente para Aguardando:', err);
-    return orders.map(os =>
-      normalizeText(os.status) === 'entregue'
-        ? { ...os, status: 'Aguardando' }
-        : os
-    );
-  } finally {
-    isSyncingSchedule = false;
-  }
+  return orders;
 }
 
 function getExecutionNote(os) {
