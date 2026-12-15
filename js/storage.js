@@ -7,6 +7,12 @@ const TABLE_NAME = 'ordens_servico';
 const CACHE_KEY = 'benetech_os_cache_v1';
 const QUEUE_KEY = 'benetech_os_queue_v1';
 
+function notifyNetworkBadge() {
+  if (typeof window.updateNetworkStatusBadge === 'function') {
+    window.updateNetworkStatusBadge();
+  }
+}
+
 function mapRowToOrder(row) {
   return {
     id: row.id,
@@ -54,6 +60,7 @@ function readQueue() {
 function writeQueue(queue) {
   try {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+    notifyNetworkBadge();
   } catch (err) {
     console.error('Erro ao salvar fila offline:', err);
   }
@@ -195,6 +202,7 @@ async function flushOfflineQueue() {
   const remaining = [];
 
   try {
+    notifyNetworkBadge();
     for (let i = 0; i < queue.length; i += 1) {
       const op = queue[i];
       try {
@@ -210,10 +218,12 @@ async function flushOfflineQueue() {
     writeQueue(remaining);
   } finally {
     isFlushingQueue = false;
+    notifyNetworkBadge();
   }
 }
 
 window.addEventListener('online', async () => {
+  notifyNetworkBadge();
   await flushOfflineQueue();
   if (typeof subscribeRealtimeUpdates === 'function') {
     subscribeRealtimeUpdates();
@@ -223,7 +233,15 @@ window.addEventListener('online', async () => {
   }
 });
 
+window.addEventListener('offline', () => {
+  notifyNetworkBadge();
+});
+
 const StorageService = {
+  getPendingQueueCount() {
+    return readQueue().length;
+  },
+
   async getAll() {
     if (!(await AuthService.isAdmin())) return [];
 

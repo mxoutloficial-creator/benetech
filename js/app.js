@@ -100,9 +100,73 @@ function normalizeText(value) {
   return String(value || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
+
+function normalizeTeamName(value) {
+  const clean = String(value || '').replace(/\s+/g, ' ').trim();
+  return clean || 'Sem responsável';
+}
+
+function getPendingOfflineCount() {
+  if (typeof StorageService !== 'undefined' && typeof StorageService.getPendingQueueCount === 'function') {
+    return StorageService.getPendingQueueCount();
+  }
+  try {
+    const raw = localStorage.getItem('benetech_os_queue_v1');
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function ensureNetworkStatusBadge() {
+  if (!loggedUserEl || document.getElementById('network-status-badge')) return;
+
+  const badge = document.createElement('span');
+  badge.id = 'network-status-badge';
+  loggedUserEl.insertAdjacentElement('beforebegin', badge);
+}
+
+window.updateNetworkStatusBadge = function updateNetworkStatusBadge() {
+  ensureNetworkStatusBadge();
+  const badge = document.getElementById('network-status-badge');
+  if (!badge) return;
+
+  const isOnline = navigator.onLine;
+  const pendingCount = getPendingOfflineCount();
+
+  if (isOnline && pendingCount === 0) {
+    badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-700/70';
+    badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>Online';
+    return;
+  }
+
+  if (isOnline && pendingCount > 0) {
+    badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-950/80 text-amber-300 border border-amber-700/70';
+    badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>Sincronizando (${pendingCount})`;
+    return;
+  }
+
+  const pendingLabel = pendingCount > 0
+    ? `Offline • ${pendingCount} ${pendingCount === 1 ? 'pendente' : 'pendentes'}`
+    : 'Offline';
+
+  badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-950/90 text-amber-300 border border-amber-600/80';
+  badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>${pendingLabel}`;
+};
+
+window.addEventListener('online', () => {
+  window.updateNetworkStatusBadge();
+});
+
+window.addEventListener('offline', () => {
+  window.updateNetworkStatusBadge();
+  showToast('Sem internet: alterações serão salvas na fila offline.', 'info');
+});
 
 function isWeekday() {
   const day = new Date().getDay(); // 0 = Domingo ... 6 = Sábado
@@ -315,19 +379,21 @@ function renderDashboardCharts(orders) {
   );
 
   const teamMap = orders.reduce((acc, os) => {
-    const team = (os.team || 'Sem responsável').trim();
-    if (!acc[team]) acc[team] = { open: 0, done: 0 };
+    const displayTeam = normalizeTeamName(os.team);
+    const key = normalizeText(displayTeam);
+    if (!acc[key]) acc[key] = { label: displayTeam, open: 0, done: 0 };
     if (isDeliveredOrDoneStatus(os.status)) {
-      acc[team].done += 1;
+      acc[key].done += 1;
     } else {
-      acc[team].open += 1;
+      acc[key].open += 1;
     }
     return acc;
   }, {});
 
-  const teamLabels = Object.keys(teamMap);
-  const teamOpenData = teamLabels.map(t => teamMap[t].open);
-  const teamDoneData = teamLabels.map(t => teamMap[t].done);
+  const teamEntries = Object.values(teamMap);
+  const teamLabels = teamEntries.map(t => t.label);
+  const teamOpenData = teamEntries.map(t => t.open);
+  const teamDoneData = teamEntries.map(t => t.done);
 
   const signature = JSON.stringify({
     statusCounts,
@@ -603,7 +669,7 @@ async function runFifteenHourNotices() {
   const allOrders = await applyTimeBasedStatusRules(rawOrders);
 
   const byPerson = allOrders.reduce((acc, os) => {
-    const person = (os.team || 'Sem responsável').trim();
+    const person = normalizeTeamName(os.team);
     if (!acc[person]) acc[person] = { pending: [], done: [] };
     if (isDeliveredOrDoneStatus(os.status)) {
       acc[person].done.push(os);
@@ -645,12 +711,18 @@ async function runFifteenHourNotices() {
 
 function startFifteenHourScheduler() {
   setInterval(async () => {
-    const now = new Date();
-    if (isWeekday() && ((now.getHours() === 9 && now.getMinutes() === 0) || (now.getHours() === 14 && now.getMinutes() === 0))) {
-      await render({ force: true });
-    }
-    if (now.getHours() === REMINDER_HOUR && now.getMinutes() === REMINDER_MINUTE) {
-      await runFifteenHourNotices();
+    if (isSyncingSchedule) return;
+    isSyncingSchedule = true;
+    try {
+      const now = new Date();
+      if (isWeekday() && ((now.getHours() === 9 && now.getMinutes() === 0) || (now.getHours() === 14 && now.getMinutes() === 0))) {
+        await render({ force: true });
+      }
+      if (now.getHours() === REMINDER_HOUR && now.getMinutes() === REMINDER_MINUTE) {
+        await runFifteenHourNotices();
+      }
+    } finally {
+      isSyncingSchedule = false;
     }
   }, 30000);
 }
@@ -665,6 +737,7 @@ async function syncAuthView() {
     loggedUserEl.textContent = `Gestão: ${user.name}`;
     ensureDashboardUI();
     ensureQuickFilterBar();
+    window.updateNetworkStatusBadge();
 
     if (kpisSection) kpisSection.classList.remove('hidden');
     if (filtersSection) filtersSection.classList.remove('hidden');
@@ -724,11 +797,13 @@ async function renderNow() {
   const user = await AuthService.getUser();
   if (!user || !(await AuthService.isAdmin())) return;
 
+  window.updateNetworkStatusBadge();
+
   const rawOrders = sortOrdersNewestFirst(await StorageService.getAll());
   const allOrders = await applyTimeBasedStatusRules(rawOrders);
   latestOrdersCache = allOrders;
 
-  const uniqueTeams = [...new Set(allOrders.map(o => o.team).filter(Boolean))];
+  const uniqueTeams = [...new Set(allOrders.map(o => normalizeTeamName(o.team)).filter(Boolean))];
   const teamsListEl = document.getElementById('teams-list');
   if (teamsListEl) {
     teamsListEl.innerHTML = uniqueTeams.map(t => `<option value="${escapeAttr(t)}">`).join('');
@@ -782,7 +857,7 @@ async function renderNow() {
       return `
         <tr class="hover:bg-slate-800/40 transition">
           <td class="p-3 font-bold text-amber-400">${os.number}</td>
-          <td class="p-3 font-medium">${os.team}</td>
+          <td class="p-3 font-medium">${normalizeTeamName(os.team)}</td>
           <td class="p-3 text-xs text-slate-400">${os.priority}</td>
           <td class="p-3 text-slate-300">
             <div>${os.desc || '-'}</div>
@@ -822,7 +897,7 @@ async function renderNow() {
             <div>
               <span class="text-sm font-bold text-amber-400">${os.number}</span>
               <span class="text-xs text-slate-400 ml-2">• ${os.priority}</span>
-              <h3 class="font-semibold text-base mt-0.5">${os.team}</h3>
+              <h3 class="font-semibold text-base mt-0.5">${normalizeTeamName(os.team)}</h3>
             </div>
             <button type="button" onclick="handleDelete('${os.id}')" class="text-xs text-slate-500 hover:text-red-400 cursor-pointer">Excluir</button>
           </div>
@@ -883,7 +958,7 @@ form.addEventListener('submit', async (e) => {
     await StorageService.add({
       id: crypto.randomUUID(),
       number: numberInput.value.trim(),
-      team: teamInput.value.trim(),
+      team: normalizeTeamName(teamInput.value),
       priority: priorityInput.value,
       desc: descInput.value.trim(),
       status: initialStatus,
@@ -899,6 +974,8 @@ form.addEventListener('submit', async (e) => {
   } catch (err) {
     console.error(err);
     showToast('Erro ao salvar OS no banco de dados.', 'error');
+  } finally {
+    window.updateNetworkStatusBadge();
   }
 });
 
@@ -917,6 +994,8 @@ window.handleStatusChange = async (id, status) => {
   } catch (err) {
     console.error(err);
     showToast('Erro ao atualizar status.', 'error');
+  } finally {
+    window.updateNetworkStatusBadge();
   }
 };
 
@@ -930,6 +1009,8 @@ window.handleDelete = async (id) => {
     } catch (err) {
       console.error(err);
       showToast('Erro ao remover OS.', 'error');
+    } finally {
+      window.updateNetworkStatusBadge();
     }
   }
 };
@@ -943,7 +1024,7 @@ btnWhatsapp.addEventListener('click', async () => {
   const pending = orders.filter(o => !isDeliveredOrDoneStatus(o.status));
 
   const byPerson = orders.reduce((acc, os) => {
-    const person = (os.team || 'Sem responsável').trim();
+    const person = normalizeTeamName(os.team);
     if (!acc[person]) acc[person] = { open: [], done: [] };
     if (isDeliveredOrDoneStatus(os.status)) {
       acc[person].done.push(os);
@@ -996,7 +1077,7 @@ btnCsv.addEventListener('click', async () => {
   const orders = await applyTimeBasedStatusRules(rawOrders);
   const header = 'OS;Responsavel;Tipo;Descricao;Status;Observacao\n';
   const rows = orders.map(o =>
-    `${o.number};${o.team};${o.priority};${o.desc || ''};${getEffectiveStatus(o.status)};${getExecutionNote(o)}`
+    `${o.number};${normalizeTeamName(o.team)};${o.priority};${o.desc || ''};${getEffectiveStatus(o.status)};${getExecutionNote(o)}`
   ).join('\n');
   const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
   const link = document.createElement('a');
@@ -1018,7 +1099,7 @@ filterStatus.addEventListener('change', () => render({ force: true }));
 let realtimeChannel = null;
 
 function subscribeRealtimeUpdates() {
-  if (realtimeChannel || typeof db === 'undefined') return;
+  if (realtimeChannel || typeof db === 'undefined' || !navigator.onLine) return;
 
   realtimeChannel = db
     .channel('ordens_servico-realtime')
@@ -1040,6 +1121,7 @@ function subscribeRealtimeUpdates() {
 async function initApp() {
   const minSplashTime = new Promise(resolve => setTimeout(resolve, 1200));
   try {
+    window.updateNetworkStatusBadge();
     await Promise.all([syncAuthView(), minSplashTime]);
     startFifteenHourScheduler();
   } finally {
