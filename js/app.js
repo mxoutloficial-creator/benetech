@@ -1,3 +1,7 @@
+/* ==========================================================================
+   BLOCO 1 — ESTADO GLOBAL, REFERÊNCIAS DOM E NOTIFICAÇÕES VISUAIS
+   ========================================================================== */
+
 const loginView = document.getElementById('login-view');
 const appView = document.getElementById('app-view');
 const loginForm = document.getElementById('login-form');
@@ -43,6 +47,9 @@ let statusChartInstance = null;
 let teamChartInstance = null;
 let lastChartsSignature = '';
 let isSyncingSchedule = false;
+let isRendering = false;
+let pendingRender = false;
+let realtimeChannel = null;
 
 function showLoading(message = 'Bem vindo Aryane') {
   loadingCount += 1;
@@ -83,31 +90,6 @@ function showToast(message, type = 'info') {
   showToast._timer = setTimeout(() => {
     toast.classList.add('hidden');
   }, 3000);
-}
-
-// Exibe a tela de carregamento logo no início
-showLoading('Bem vindo Aryane');
-
-document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
-  weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
-});
-
-function escapeAttr(str) {
-  return String(str || '').replace(/"/g, '&quot;');
-}
-
-function normalizeText(value) {
-  return String(value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-function normalizeTeamName(value) {
-  const clean = String(value || '').replace(/\s+/g, ' ').trim();
-  return clean || 'Sem responsável';
 }
 
 function getPendingOfflineCount() {
@@ -167,6 +149,36 @@ window.addEventListener('offline', () => {
   window.updateNetworkStatusBadge();
   showToast('Sem internet: alterações serão salvas na fila offline.', 'info');
 });
+
+// Exibe a tela de carregamento logo no início e preenche a data atual
+showLoading('Bem vindo Aryane');
+
+document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
+  weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
+});
+
+
+/* ==========================================================================
+   BLOCO 2 — NORMALIZAÇÃO, DATAS, AGRUPAMENTO E REGRAS DE STATUS
+   ========================================================================== */
+
+function escapeAttr(str) {
+  return String(str || '').replace(/"/g, '&quot;');
+}
+
+function normalizeText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeTeamName(value) {
+  const clean = String(value || '').replace(/\s+/g, ' ').trim();
+  return clean || 'Sem responsável';
+}
 
 function isWeekday() {
   const day = new Date().getDay(); // 0 = Domingo ... 6 = Sábado
@@ -297,6 +309,11 @@ function getStatusColorClass(status) {
 
   return DEFAULT_STATUS_COLOR;
 }
+
+
+/* ==========================================================================
+   BLOCO 3 — DASHBOARD E GRÁFICOS (CHART.JS)
+   ========================================================================== */
 
 function ensureDashboardUI() {
   if (!kpisSection) return;
@@ -576,6 +593,11 @@ window.addEventListener('resize', () => {
   }
 });
 
+
+/* ==========================================================================
+   BLOCO 4 — FILTROS RÁPIDOS E AVISOS AGENDADOS DAS 15H
+   ========================================================================== */
+
 function ensureQuickFilterBar() {
   if (!filtersSection || document.getElementById('quick-period-bar')) return;
 
@@ -726,6 +748,11 @@ function startFifteenHourScheduler() {
     }
   }, 30000);
 }
+
+
+/* ==========================================================================
+   BLOCO 5 — AUTENTICAÇÃO, RENDERIZAÇÃO E AÇÕES DE OS
+   ========================================================================== */
 
 async function syncAuthView() {
   const user = await AuthService.getUser();
@@ -917,9 +944,6 @@ async function renderNow() {
   }).join('');
 }
 
-let isRendering = false;
-let pendingRender = false;
-
 async function render({ force = false } = {}) {
   if (isRendering) {
     pendingRender = true;
@@ -1015,6 +1039,11 @@ window.handleDelete = async (id) => {
   }
 };
 
+
+/* ==========================================================================
+   BLOCO 6 — EXPORTAÇÃO (WHATSAPP / CSV), REALTIME E INICIALIZAÇÃO
+   ========================================================================== */
+
 btnWhatsapp.addEventListener('click', async () => {
   if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
@@ -1095,8 +1124,6 @@ searchInput.addEventListener('focusout', () => {
   }
 });
 filterStatus.addEventListener('change', () => render({ force: true }));
-
-let realtimeChannel = null;
 
 function subscribeRealtimeUpdates() {
   if (realtimeChannel || typeof db === 'undefined' || !navigator.onLine) return;
