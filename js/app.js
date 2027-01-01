@@ -51,10 +51,10 @@ let isRendering = false;
 let pendingRender = false;
 let realtimeChannel = null;
 
-function showLoading(message = 'Bem vindo Aryane') {
+function showLoading(message = 'Bem vindo Ariany') {
   loadingCount += 1;
   if (loadingTextEl) {
-    loadingTextEl.textContent = message || 'Bem vindo Aryane';
+    loadingTextEl.textContent = message || 'Bem vindo Ariany';
   }
   if (loadingOverlay) {
     loadingOverlay.classList.remove('hidden');
