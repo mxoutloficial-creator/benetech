@@ -1,4 +1,4 @@
-const CACHE_NAME = 'benetech-os-v2';
+const CACHE_NAME = 'benetech-os-v3';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -44,25 +44,39 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.hostname.includes('supabase.co')) return;
 
+  const isAppShell =
+    url.pathname.endsWith('/') ||
+    url.pathname.endsWith('/index.html') ||
+    url.pathname.endsWith('/js/app.js');
+
+  if (isAppShell) {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request).then((res) => res || caches.match('./index.html')))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const networkFetch = fetch(event.request)
         .then((networkResponse) => {
           if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
             const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, clone);
-            });
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
           return networkResponse;
         })
         .catch(() => null);
 
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-
-      return networkFetch.then((res) => res || caches.match('./index.html'));
+      return cachedResponse || networkFetch.then((res) => res || caches.match('./index.html'));
     })
   );
 });

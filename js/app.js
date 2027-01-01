@@ -1044,6 +1044,8 @@ window.handleDelete = async (id) => {
    BLOCO 6 — EXPORTAÇÃO (WHATSAPP / CSV), REALTIME E INICIALIZAÇÃO
    ========================================================================== */
 
+const filterDateInput = document.getElementById('filter-date');
+
 function escapeCsvField(value) {
   const text = String(value ?? '').replace(/\r?\n/g, ' ');
   return `"${text.replace(/"/g, '""')}"`;
@@ -1059,20 +1061,23 @@ function getLocalDateKey(dateInput = new Date()) {
 }
 
 function getExportTargetDayKey() {
-  return quickPeriodFilter === 'YESTERDAY' ? getYesterdayKey() : getLocalDateKey();
+  if (filterDateInput && filterDateInput.value) {
+    return filterDateInput.value; // já vem em YYYY-MM-DD local
+  }
+  if (quickPeriodFilter === 'YESTERDAY') {
+    return getYesterdayKey();
+  }
+  return getLocalDateKey();
 }
 
-btnWhatsapp.addEventListener('click', async () => {
-  if (!(await AuthService.isAdmin())) return;
-  const rawOrders = await StorageService.getAll();
-  const orders = await applyTimeBasedStatusRules(rawOrders);
-
-  const targetDayKey = getExportTargetDayKey();
+function buildDaySummary(orders, targetDayKey) {
   const dayOrders = orders.filter(o => getDateKey(getOrderDateValue(o)) === targetDayKey);
 
   const completedCount = dayOrders.filter(o => isCompletedStatus(o.status)).length;
-  const deliveredCount = dayOrders.filter(o => isDeliveredOrDoneStatus(o.status)).length;
-  const pending = dayOrders.filter(o => !isDeliveredOrDoneStatus(o.status));
+  const deliveredCount = dayOrders.filter(
+    o => normalizeText(getEffectiveStatus(o.status)) === 'entregue'
+  ).length;
+  const openOrders = dayOrders.filter(o => !isDeliveredOrDoneStatus(o.status));
 
   const byPerson = dayOrders.reduce((acc, os) => {
     const person = normalizeTeamName(os.team);
@@ -1090,9 +1095,34 @@ btnWhatsapp.addEventListener('click', async () => {
     .filter(([, g]) => g.open.length === 0 && g.done.length > 0)
     .map(([person]) => person);
 
+  return {
+    dayOrders,
+    completedCount,
+    deliveredCount,
+    openOrders,
+    peopleWithOpen,
+    peopleAllDone
+  };
+}
+
+btnWhatsapp.addEventListener('click', async () => {
+  if (!(await AuthService.isAdmin())) return;
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
+
+  const targetDayKey = getExportTargetDayKey();
+  const {
+    dayOrders,
+    completedCount,
+    deliveredCount,
+    openOrders,
+    peopleWithOpen,
+    peopleAllDone
+  } = buildDaySummary(orders, targetDayKey);
+
   const labelDate = formatDayLabel(targetDayKey);
   let msg = `*RESUMO OPERACIONAL DE OS (${labelDate})*\n`;
-  msg += `Total: ${dayOrders.length} | Concluídas: ${completedCount} | Entregues: ${deliveredCount} | Em aberto: ${pending.length}\n\n`;
+  msg += `Total: ${dayOrders.length} | Concluídas: ${completedCount} | Entregues: ${deliveredCount} | Em aberto: ${openOrders.length}\n\n`;
 
   msg += `*Quem ainda não entregou / tem pendência:*\n`;
   if (peopleWithOpen.length === 0) {
@@ -1129,7 +1159,7 @@ btnCsv.addEventListener('click', async () => {
   const orders = await applyTimeBasedStatusRules(rawOrders);
 
   const targetDayKey = getExportTargetDayKey();
-  const dayOrders = orders.filter(o => getDateKey(getOrderDateValue(o)) === targetDayKey);
+  const { dayOrders } = buildDaySummary(orders, targetDayKey);
 
   if (dayOrders.length === 0) {
     showToast(`Nenhuma OS para exportar em ${formatDayLabel(targetDayKey)}.`, 'info');
@@ -1161,3 +1191,57 @@ btnCsv.addEventListener('click', async () => {
   URL.revokeObjectURL(url);
   showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 });
+
+if (filterDateInput) {
+  filterDateInput.addEventListener('change', () => render({ force: true }));
+}
+
+searchInput.addEventListener('input', () => render({ force: true }));
+searchInput.addEventListener('focusout', () => {
+  if (pendingRender) {
+    pendingRender = false;
+    render();
+  }
+});
+filterStatus.addEventListener('change', () => render({ force: true }));
+
+function subscribeRealtimeUpdates() {
+  if (realtimeChannel || typeof db === 'undefined' || !navigator.onLine) return;
+
+  realtimeChannel = db
+    .channel('ordens_servico-realtime')
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ordens_servico'
+      },
+      async () => {
+        if (!(await AuthService.getUser()) || !(await AuthService.isAdmin())) return;
+        await render();
+      }
+    )
+    .subscribe();
+}
+
+async function initApp() {
+  const minSplashTime = new Promise(resolve => setTimeout(resolve, 1200));
+  try {
+    window.updateNetworkStatusBadge();
+    await Promise.all([syncAuthView(), minSplashTime]);
+    startFifteenHourScheduler();
+  } finally {
+    hideLoading(true);
+  }
+}
+
+initApp();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.error('Erro ao registrar Service Worker:', err);
+    });
+  });
+}

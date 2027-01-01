@@ -142,18 +142,23 @@
       </section>
 
       <!-- Filtros -->
-      <section id="filters-section" class="flex flex-col sm:flex-row gap-3 justify-between">
+      <section id="filters-section" class="flex flex-col sm:flex-row flex-wrap gap-3 justify-between">
         <input type="text" id="search-input" placeholder="Buscar por OS, equipe ou serviço..."
           class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-base sm:text-sm w-full sm:w-80 focus:outline-none focus:border-amber-400" />
 
-        <select id="filter-status"
-          class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-amber-400">
-          <option value="ALL">Todos os Status</option>
-          <option value="Entregue">Entregue</option>
-          <option value="Aguardando">Aguardando</option>
-          <option value="Pendente">Pendente</option>
-          <option value="Concluída">Concluída</option>
-        </select>
+        <div class="flex flex-col sm:flex-row gap-3">
+          <input type="date" id="filter-date"
+            class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-amber-400" />
+
+          <select id="filter-status"
+            class="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-amber-400">
+            <option value="ALL">Todos os Status</option>
+            <option value="Entregue">Entregue</option>
+            <option value="Aguardando">Aguardando</option>
+            <option value="Pendente">Pendente</option>
+            <option value="Concluída">Concluída</option>
+          </select>
+        </div>
       </section>
 
       <!-- Lista Desktop (Tabela) -->
