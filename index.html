@@ -83,6 +83,10 @@
             class="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition cursor-pointer">
             Exportar CSV
           </button>
+          <button id="btn-xlsx" type="button"
+            class="px-3 py-1.5 text-xs font-medium bg-sky-700 hover:bg-sky-600 rounded-lg transition cursor-pointer">
+            Exportar Excel
+          </button>
           <button id="btn-logout" type="button"
             class="px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-red-950/50 border border-slate-800 rounded-lg transition cursor-pointer">
             Sair
@@ -185,6 +189,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <script src="js/storage.js"></script>
   <script src="js/auth.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>

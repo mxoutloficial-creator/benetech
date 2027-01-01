@@ -771,6 +771,7 @@ async function syncAuthView() {
     if (createSection) createSection.classList.remove('hidden');
     if (btnWhatsapp) btnWhatsapp.classList.remove('hidden');
     if (btnCsv) btnCsv.classList.remove('hidden');
+    if (btnXlsx) btnXlsx.classList.remove('hidden');
     if (thAction) thAction.classList.remove('hidden');
 
     await renderNow();
@@ -1041,10 +1042,18 @@ window.handleDelete = async (id) => {
 
 
 /* ==========================================================================
-   BLOCO 6 — EXPORTAÇÃO (WHATSAPP / CSV), REALTIME E INICIALIZAÇÃO
+   BLOCO 6 — EXPORTAÇÃO (WHATSAPP / CSV / EXCEL), REALTIME E INICIALIZAÇÃO
    ========================================================================== */
 
 const filterDateInput = document.getElementById('filter-date');
+const btnXlsx = document.getElementById('btn-xlsx');
+
+const XLSX_STATUS_STYLES = {
+  entregue:   { bg: 'FF1E293B', fg: 'FFE2E8F0' },
+  aguardando: { bg: 'FF3B0764', fg: 'FFD8B4FE' },
+  pendente:   { bg: 'FF451A03', fg: 'FFFCD34D' },
+  concluida:  { bg: 'FF064E3B', fg: 'FF6EE7B7' }
+};
 
 function escapeCsvField(value) {
   const text = String(value ?? '').replace(/\r?\n/g, ' ');
@@ -1140,7 +1149,7 @@ function promptCsvDateFallback(orders, initialDateKey) {
       <div class="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-4">
         <div class="space-y-1">
           <h3 class="text-sm font-bold text-amber-400">Nenhuma OS em ${formatDayLabel(initialDateKey)}</h3>
-          <p class="text-xs text-slate-300">Escolha outro dia para exportar o CSV:</p>
+          <p class="text-xs text-slate-300">Escolha outro dia para exportar:</p>
         </div>
 
         <input id="csv-fallback-date" type="date" value="${initialDateKey}"
@@ -1226,6 +1235,176 @@ function downloadOrdersCsv(dayOrders, targetDayKey) {
   showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 }
 
+async function downloadOrdersXlsx(summary, targetDayKey) {
+  if (typeof ExcelJS === 'undefined') {
+    showToast('Biblioteca ExcelJS não carregada.', 'error');
+    return;
+  }
+
+  const {
+    dayOrders,
+    completedCount,
+    deliveredCount,
+    openOrders,
+    peopleWithOpen
+  } = summary;
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'BENETECH - Controle de OS';
+  wb.created = new Date();
+
+  const thinBorder = {
+    top: { style: 'thin', color: { argb: 'FF334155' } },
+    left: { style: 'thin', color: { argb: 'FF334155' } },
+    bottom: { style: 'thin', color: { argb: 'FF334155' } },
+    right: { style: 'thin', color: { argb: 'FF334155' } }
+  };
+
+  // --- Aba 1: Resumo Diário ---
+  const wsResumo = wb.addWorksheet('Resumo Diário', {
+    views: [{ showGridLines: true }]
+  });
+
+  wsResumo.mergeCells('A1:D1');
+  const titleCell = wsResumo.getCell('A1');
+  titleCell.value = `CONTROLE OPERACIONAL DE OS — ${formatDayLabel(targetDayKey)}`;
+  titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  wsResumo.getRow(1).height = 28;
+
+  const kpis = [
+    ['Total do Dia', dayOrders.length, 'FF1E293B', 'FFF8FAFC'],
+    ['Concluídas', completedCount, 'FF064E3B', 'FF6EE7B7'],
+    ['Entregues', deliveredCount, 'FF1E3A8A', 'FF93C5FD'],
+    ['Em Aberto', openOrders.length, 'FF451A03', 'FFFCD34D']
+  ];
+
+  kpis.forEach(([label, val, bg, fg], idx) => {
+    const col = idx + 1;
+    const lblCell = wsResumo.getCell(3, col);
+    const valCell = wsResumo.getCell(4, col);
+    lblCell.value = label;
+    lblCell.font = { bold: true, size: 10, color: { argb: 'FFCBD5E1' } };
+    lblCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    lblCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    lblCell.border = thinBorder;
+
+    valCell.value = val;
+    valCell.font = { bold: true, size: 16, color: { argb: fg } };
+    valCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+    valCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    valCell.border = thinBorder;
+  });
+  wsResumo.getRow(3).height = 22;
+  wsResumo.getRow(4).height = 30;
+
+  wsResumo.getCell('A6').value = 'Pendências por Responsável';
+  wsResumo.getCell('A6').font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
+
+  const pendHeader = wsResumo.getRow(7);
+  pendHeader.values = ['Responsável / Equipe', 'Qtd. em Aberto', 'OS Pendentes', 'Observações'];
+  pendHeader.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  pendHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+  pendHeader.height = 22;
+
+  let rowIdx = 8;
+  if (peopleWithOpen.length === 0) {
+    wsResumo.mergeCells(`A${rowIdx}:D${rowIdx}`);
+    wsResumo.getCell(`A${rowIdx}`).value = 'Nenhuma OS pendente de entrega ou conclusão no dia.';
+    rowIdx += 1;
+  } else {
+    peopleWithOpen.forEach(([person, group]) => {
+      const notes = group.open
+        .map(o => getExecutionNote(o) ? `${o.number}: ${getExecutionNote(o)}` : '')
+        .filter(Boolean)
+        .join(' | ');
+      const r = wsResumo.getRow(rowIdx);
+      r.values = [
+        person,
+        group.open.length,
+        group.open.map(o => o.number).join(', '),
+        notes || '-'
+      ];
+      r.eachCell(c => {
+        c.border = thinBorder;
+        c.alignment = { vertical: 'top', wrapText: true };
+      });
+      rowIdx += 1;
+    });
+  }
+
+  wsResumo.columns = [
+    { width: 28 },
+    { width: 18 },
+    { width: 32 },
+    { width: 45 }
+  ];
+
+  // --- Aba 2: Ordens de Serviço ---
+  const wsOs = wb.addWorksheet('Ordens de Serviço', {
+    views: [{ state: 'frozen', ySplit: 1 }]
+  });
+
+  const columns = [
+    { header: 'OS', key: 'number', width: 14 },
+    { header: 'Responsável / Equipe', key: 'team', width: 28 },
+    { header: 'Tipo', key: 'priority', width: 16 },
+    { header: 'Descrição', key: 'desc', width: 38 },
+    { header: 'Status', key: 'status', width: 18 },
+    { header: 'Observação', key: 'note', width: 36 }
+  ];
+  wsOs.columns = columns;
+  wsOs.autoFilter = 'A1:F1';
+
+  const headerRow = wsOs.getRow(1);
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+  headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
+  headerRow.height = 24;
+
+  dayOrders.forEach((o, i) => {
+    const effectiveStatus = getEffectiveStatus(o.status);
+    const normStatus = normalizeText(effectiveStatus);
+    const style = XLSX_STATUS_STYLES[normStatus] || XLSX_STATUS_STYLES.entregue;
+
+    const row = wsOs.addRow({
+      number: o.number,
+      team: normalizeTeamName(o.team),
+      priority: o.priority,
+      desc: o.desc || '-',
+      status: effectiveStatus,
+      note: getExecutionNote(o) || '-'
+    });
+
+    const zebraBg = i % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    row.eachCell((cell, colNumber) => {
+      cell.border = thinBorder;
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      if (colNumber === 5) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: style.bg } };
+        cell.font = { bold: true, color: { argb: style.fg } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+        cell.font = { color: { argb: 'FF0F172A' } };
+      }
+    });
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `controle_os_${targetDayKey}.xlsx`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast(`Planilha Excel (${targetDayKey}) exportada.`, 'success');
+}
+
 btnWhatsapp.addEventListener('click', async () => {
   if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
@@ -1298,6 +1477,30 @@ btnCsv.addEventListener('click', async (e) => {
   }
 
   downloadOrdersCsv(dayOrders, targetDayKey);
+});
+
+btnXlsx?.addEventListener('click', async (e) => {
+  if (!(await AuthService.isAdmin())) return;
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
+
+  let targetDayKey = getExportTargetDayKey();
+  let summary = buildDaySummary(orders, targetDayKey);
+
+  if (summary.dayOrders.length === 0 || Boolean(e?.shiftKey)) {
+    const chosenDate = await promptCsvDateFallback(orders, targetDayKey);
+    if (!chosenDate) return;
+
+    targetDayKey = chosenDate;
+    summary = buildDaySummary(orders, targetDayKey);
+
+    if (summary.dayOrders.length === 0) {
+      showToast(`Nenhuma OS encontrada em ${formatDayLabel(targetDayKey)}.`, 'info');
+      return;
+    }
+  }
+
+  await downloadOrdersXlsx(summary, targetDayKey);
 });
 
 if (filterDateInput) {
