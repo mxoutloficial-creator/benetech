@@ -1044,15 +1044,37 @@ window.handleDelete = async (id) => {
    BLOCO 6 — EXPORTAÇÃO (WHATSAPP / CSV), REALTIME E INICIALIZAÇÃO
    ========================================================================== */
 
+function escapeCsvField(value) {
+  const text = String(value ?? '').replace(/\r?\n/g, ' ');
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function getLocalDateKey(dateInput = new Date()) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return 'sem-data';
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getExportTargetDayKey() {
+  return quickPeriodFilter === 'YESTERDAY' ? getYesterdayKey() : getLocalDateKey();
+}
+
 btnWhatsapp.addEventListener('click', async () => {
   if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
-  const completedCount = orders.filter(o => isCompletedStatus(o.status)).length;
-  const deliveredCount = orders.filter(o => isDeliveredOrDoneStatus(o.status)).length;
-  const pending = orders.filter(o => !isDeliveredOrDoneStatus(o.status));
 
-  const byPerson = orders.reduce((acc, os) => {
+  const targetDayKey = getExportTargetDayKey();
+  const dayOrders = orders.filter(o => getDateKey(getOrderDateValue(o)) === targetDayKey);
+
+  const completedCount = dayOrders.filter(o => isCompletedStatus(o.status)).length;
+  const deliveredCount = dayOrders.filter(o => isDeliveredOrDoneStatus(o.status)).length;
+  const pending = dayOrders.filter(o => !isDeliveredOrDoneStatus(o.status));
+
+  const byPerson = dayOrders.reduce((acc, os) => {
     const person = normalizeTeamName(os.team);
     if (!acc[person]) acc[person] = { open: [], done: [] };
     if (isDeliveredOrDoneStatus(os.status)) {
@@ -1068,8 +1090,9 @@ btnWhatsapp.addEventListener('click', async () => {
     .filter(([, g]) => g.open.length === 0 && g.done.length > 0)
     .map(([person]) => person);
 
-  let msg = `*RESUMO OPERACIONAL DE OS (${new Date().toLocaleDateString('pt-BR')})*\n`;
-  msg += `Total: ${orders.length} | Concluídas: ${completedCount} | Entregues: ${deliveredCount} | Em aberto: ${pending.length}\n\n`;
+  const labelDate = formatDayLabel(targetDayKey);
+  let msg = `*RESUMO OPERACIONAL DE OS (${labelDate})*\n`;
+  msg += `Total: ${dayOrders.length} | Concluídas: ${completedCount} | Entregues: ${deliveredCount} | Em aberto: ${pending.length}\n\n`;
 
   msg += `*Quem ainda não entregou / tem pendência:*\n`;
   if (peopleWithOpen.length === 0) {
@@ -1093,7 +1116,7 @@ btnWhatsapp.addEventListener('click', async () => {
 
   try {
     await navigator.clipboard.writeText(msg);
-    showToast('Resumo copiado! Agora é só colar no WhatsApp.', 'success');
+    showToast(`Resumo de ${labelDate} copiado!`, 'success');
   } catch (err) {
     console.error('Erro ao copiar resumo:', err);
     showToast('Não foi possível copiar automaticamente.', 'error');
@@ -1104,64 +1127,37 @@ btnCsv.addEventListener('click', async () => {
   if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
-  const header = 'OS;Responsavel;Tipo;Descricao;Status;Observacao\n';
-  const rows = orders.map(o =>
-    `${o.number};${normalizeTeamName(o.team)};${o.priority};${o.desc || ''};${getEffectiveStatus(o.status)};${getExecutionNote(o)}`
-  ).join('\n');
-  const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
+
+  const targetDayKey = getExportTargetDayKey();
+  const dayOrders = orders.filter(o => getDateKey(getOrderDateValue(o)) === targetDayKey);
+
+  if (dayOrders.length === 0) {
+    showToast(`Nenhuma OS para exportar em ${formatDayLabel(targetDayKey)}.`, 'info');
+    return;
+  }
+
+  const header = ['OS', 'Responsavel', 'Tipo', 'Descricao', 'Status', 'Observacao']
+    .map(escapeCsvField)
+    .join(';');
+  const rows = dayOrders.map(o =>
+    [
+      o.number,
+      normalizeTeamName(o.team),
+      o.priority,
+      o.desc || '',
+      getEffectiveStatus(o.status),
+      getExecutionNote(o)
+    ]
+      .map(escapeCsvField)
+      .join(';')
+  );
+
+  const blob = new Blob(['\uFEFF' + [header, ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = `controle_os_${new Date().toISOString().slice(0,10)}.csv`;
+  link.href = url;
+  link.download = `controle_os_${targetDayKey}.csv`;
   link.click();
-  showToast('Planilha CSV exportada.', 'success');
+  URL.revokeObjectURL(url);
+  showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 });
-
-searchInput.addEventListener('input', () => render({ force: true }));
-searchInput.addEventListener('focusout', () => {
-  if (pendingRender) {
-    pendingRender = false;
-    render();
-  }
-});
-filterStatus.addEventListener('change', () => render({ force: true }));
-
-function subscribeRealtimeUpdates() {
-  if (realtimeChannel || typeof db === 'undefined' || !navigator.onLine) return;
-
-  realtimeChannel = db
-    .channel('ordens_servico-realtime')
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'ordens_servico'
-      },
-      async () => {
-        if (!(await AuthService.getUser()) || !(await AuthService.isAdmin())) return;
-        await render();
-      }
-    )
-    .subscribe();
-}
-
-async function initApp() {
-  const minSplashTime = new Promise(resolve => setTimeout(resolve, 1200));
-  try {
-    window.updateNetworkStatusBadge();
-    await Promise.all([syncAuthView(), minSplashTime]);
-    startFifteenHourScheduler();
-  } finally {
-    hideLoading(true);
-  }
-}
-
-initApp();
-
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch((err) => {
-      console.error('Erro ao registrar Service Worker:', err);
-    });
-  });
-}
