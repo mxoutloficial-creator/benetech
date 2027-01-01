@@ -1062,7 +1062,7 @@ function getLocalDateKey(dateInput = new Date()) {
 
 function getExportTargetDayKey() {
   if (filterDateInput && filterDateInput.value) {
-    return filterDateInput.value; // já vem em YYYY-MM-DD local
+    return filterDateInput.value;
   }
   if (quickPeriodFilter === 'YESTERDAY') {
     return getYesterdayKey();
@@ -1071,7 +1071,16 @@ function getExportTargetDayKey() {
 }
 
 function buildDaySummary(orders, targetDayKey) {
-  const dayOrders = orders.filter(o => getDateKey(getOrderDateValue(o)) === targetDayKey);
+  const statusFilter = filterStatus ? filterStatus.value : 'ALL';
+
+  const dayOrders = orders.filter(o => {
+    const sameDay = getDateKey(getOrderDateValue(o)) === targetDayKey;
+    const matchStatus =
+      !statusFilter ||
+      statusFilter === 'ALL' ||
+      normalizeText(getEffectiveStatus(o.status)) === normalizeText(statusFilter);
+    return sameDay && matchStatus;
+  });
 
   const completedCount = dayOrders.filter(o => isCompletedStatus(o.status)).length;
   const deliveredCount = dayOrders.filter(
@@ -1103,6 +1112,118 @@ function buildDaySummary(orders, targetDayKey) {
     peopleWithOpen,
     peopleAllDone
   };
+}
+
+function promptCsvDateFallback(orders, initialDateKey) {
+  return new Promise((resolve) => {
+    const existing = document.getElementById('csv-date-modal');
+    if (existing) existing.remove();
+
+    const availableDates = [...new Set(
+      orders
+        .map(o => getDateKey(getOrderDateValue(o)))
+        .filter(k => k && k !== 'sem-data')
+    )].sort((a, b) => b.localeCompare(a));
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'csv-date-modal';
+    backdrop.className = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4';
+
+    const suggestionsHtml = availableDates.slice(0, 5).map(dateKey => `
+      <button type="button" data-pick-date="${dateKey}"
+        class="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer">
+        ${formatDayLabel(dateKey)}
+      </button>
+    `).join('');
+
+    backdrop.innerHTML = `
+      <div class="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-4">
+        <div class="space-y-1">
+          <h3 class="text-sm font-bold text-amber-400">Nenhuma OS em ${formatDayLabel(initialDateKey)}</h3>
+          <p class="text-xs text-slate-300">Escolha outro dia para exportar o CSV:</p>
+        </div>
+
+        <input id="csv-fallback-date" type="date" value="${initialDateKey}"
+          class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-400" />
+
+        ${suggestionsHtml ? `
+          <div class="space-y-1.5">
+            <span class="block text-[11px] uppercase tracking-wider text-slate-400">Dias com OS recentes</span>
+            <div class="flex flex-wrap gap-1.5">${suggestionsHtml}</div>
+          </div>
+        ` : ''}
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="csv-fallback-cancel"
+            class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+            Cancelar
+          </button>
+          <button type="button" id="csv-fallback-confirm"
+            class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer">
+            Exportar dia
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+
+    const inputEl = backdrop.querySelector('#csv-fallback-date');
+
+    const cleanup = (value) => {
+      document.removeEventListener('keydown', onKeyDown);
+      backdrop.remove();
+      resolve(value);
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') cleanup(null);
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    backdrop.querySelector('#csv-fallback-cancel').addEventListener('click', () => cleanup(null));
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) cleanup(null);
+    });
+
+    backdrop.querySelectorAll('[data-pick-date]').forEach(btn => {
+      btn.addEventListener('click', () => cleanup(btn.dataset.pickDate));
+    });
+
+    backdrop.querySelector('#csv-fallback-confirm').addEventListener('click', () => {
+      cleanup(inputEl.value || null);
+    });
+  });
+}
+
+function downloadOrdersCsv(dayOrders, targetDayKey) {
+  const header = ['OS', 'Responsavel', 'Tipo', 'Descricao', 'Status', 'Observacao']
+    .map(escapeCsvField)
+    .join(';');
+
+  const rows = dayOrders.map(o =>
+    [
+      o.number,
+      normalizeTeamName(o.team),
+      o.priority,
+      o.desc || '',
+      getEffectiveStatus(o.status),
+      getExecutionNote(o)
+    ]
+      .map(escapeCsvField)
+      .join(';')
+  );
+
+  const blob = new Blob(['\uFEFF' + [header, ...rows].join('\r\n')], {
+    type: 'text/csv;charset=utf-8;'
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `controle_os_${targetDayKey}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 }
 
 btnWhatsapp.addEventListener('click', async () => {
@@ -1158,38 +1279,26 @@ btnCsv.addEventListener('click', async () => {
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
 
-  const targetDayKey = getExportTargetDayKey();
-  const { dayOrders } = buildDaySummary(orders, targetDayKey);
+  let targetDayKey = getExportTargetDayKey();
+  let { dayOrders } = buildDaySummary(orders, targetDayKey);
 
   if (dayOrders.length === 0) {
-    showToast(`Nenhuma OS para exportar em ${formatDayLabel(targetDayKey)}.`, 'info');
-    return;
+    const chosenDate = await promptCsvDateFallback(orders, targetDayKey);
+    if (!chosenDate) return;
+
+    targetDayKey = chosenDate;
+    if (filterDateInput) {
+      filterDateInput.value = chosenDate;
+    }
+    ({ dayOrders } = buildDaySummary(orders, targetDayKey));
+
+    if (dayOrders.length === 0) {
+      showToast(`Nenhuma OS encontrada em ${formatDayLabel(targetDayKey)}.`, 'info');
+      return;
+    }
   }
 
-  const header = ['OS', 'Responsavel', 'Tipo', 'Descricao', 'Status', 'Observacao']
-    .map(escapeCsvField)
-    .join(';');
-  const rows = dayOrders.map(o =>
-    [
-      o.number,
-      normalizeTeamName(o.team),
-      o.priority,
-      o.desc || '',
-      getEffectiveStatus(o.status),
-      getExecutionNote(o)
-    ]
-      .map(escapeCsvField)
-      .join(';')
-  );
-
-  const blob = new Blob(['\uFEFF' + [header, ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `controle_os_${targetDayKey}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
-  showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
+  downloadOrdersCsv(dayOrders, targetDayKey);
 });
 
 if (filterDateInput) {
