@@ -1274,7 +1274,7 @@ btnWhatsapp.addEventListener('click', async () => {
   }
 });
 
-btnCsv.addEventListener('click', async () => {
+btnCsv.addEventListener('click', async (e) => {
   if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
@@ -1282,14 +1282,13 @@ btnCsv.addEventListener('click', async () => {
   let targetDayKey = getExportTargetDayKey();
   let { dayOrders } = buildDaySummary(orders, targetDayKey);
 
-  if (dayOrders.length === 0) {
+  const forceDatePicker = Boolean(e?.shiftKey);
+
+  if (dayOrders.length === 0 || forceDatePicker) {
     const chosenDate = await promptCsvDateFallback(orders, targetDayKey);
     if (!chosenDate) return;
 
     targetDayKey = chosenDate;
-    if (filterDateInput) {
-      filterDateInput.value = chosenDate;
-    }
     ({ dayOrders } = buildDaySummary(orders, targetDayKey));
 
     if (dayOrders.length === 0) {
