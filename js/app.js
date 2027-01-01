@@ -151,7 +151,7 @@ window.addEventListener('offline', () => {
 });
 
 // Exibe a tela de carregamento logo no início e preenche a data atual
-showLoading('Bem vindo Aryane');
+showLoading('Bem vindo Ariany');
 
 document.getElementById('current-date').textContent = new Date().toLocaleDateString('pt-BR', {
   weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
