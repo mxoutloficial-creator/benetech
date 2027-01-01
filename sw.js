@@ -1,10 +1,11 @@
-const CACHE_NAME = 'benetech-os-v3';
+const CACHE_NAME = 'benetech-os-v4';
 const STATIC_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css',
   './assets/OIP.webp',
+  './assets/template-patio.xlsx',
   './js/storage.js',
   './js/auth.js',
   './js/app.js'
