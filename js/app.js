@@ -1071,6 +1071,22 @@ function getPatioSheetName(targetDayKey) {
   return PATIO_SHEET_BY_WEEKDAY[dateObj.getDay()] || 'SEGUNDA';
 }
 
+function getSundayDateKeyFor(targetDayKey) {
+  const [y, m, d] = String(targetDayKey).split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const dateObj = new Date(y, m - 1, d);
+  dateObj.setDate(dateObj.getDate() - dateObj.getDay());
+  return getLocalDateKey(dateObj);
+}
+
+function dateKeyToExcelSerial(dateKey) {
+  const [y, m, d] = String(dateKey).split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const utcDate = Date.UTC(y, m - 1, d);
+  const excelEpoch = Date.UTC(1899, 11, 30);
+  return Math.round((utcDate - excelEpoch) / 86400000);
+}
+
 function escapeCsvField(value) {
   const text = String(value ?? '').replace(/\r?\n/g, ' ');
   return `"${text.replace(/"/g, '""')}"`;
@@ -1251,6 +1267,27 @@ function downloadOrdersCsv(dayOrders, targetDayKey) {
   showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 }
 
+function resolveSundaySheetXmlPath(workbookXml, relsXml) {
+  const parser = new DOMParser();
+  const wbDoc = parser.parseFromString(workbookXml, 'application/xml');
+  const relsDoc = parser.parseFromString(relsXml, 'application/xml');
+
+  const sheets = [...wbDoc.getElementsByTagName('sheet')];
+  const sundaySheet = sheets.find(s => s.getAttribute('name') === 'DOMINGO');
+  if (!sundaySheet) return null;
+
+  const rId =
+    sundaySheet.getAttribute('r:id') ||
+    sundaySheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+
+  const rels = [...relsDoc.getElementsByTagName('Relationship')];
+  const rel = rels.find(r => r.getAttribute('Id') === rId);
+  if (!rel) return null;
+
+  const rawTarget = rel.getAttribute('Target').replace(/^\/+/, '');
+  return rawTarget.startsWith('xl/') ? rawTarget : `xl/${rawTarget}`;
+}
+
 async function downloadOrdersXlsxFallback(summary, targetDayKey) {
   if (typeof ExcelJS === 'undefined') {
     showToast('Biblioteca ExcelJS não carregada.', 'error');
@@ -1387,6 +1424,8 @@ async function downloadOrdersXlsxFallback(summary, targetDayKey) {
 
 async function downloadOrdersXlsx(summary, targetDayKey) {
   const sheetName = getPatioSheetName(targetDayKey);
+  const sundayKey = getSundayDateKeyFor(targetDayKey);
+  const serial = sundayKey ? dateKeyToExcelSerial(sundayKey) : null;
 
   try {
     const response = await fetch('./assets/template-patio.xlsx');
@@ -1394,16 +1433,61 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
       throw new Error(`HTTP ${response.status}`);
     }
 
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
+    const arrayBuffer = await response.arrayBuffer();
+
+    if (typeof JSZip === 'undefined' || serial === null) {
+      const blob = new Blob([arrayBuffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `ATIVIDADES_${targetDayKey}_${sheetName}.xlsx`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast(`Planilha-modelo (${sheetName} • ${targetDayKey}) baixada.`, 'success');
+      return;
+    }
+
+    const zip = await JSZip.loadAsync(arrayBuffer);
+    const workbookXml = await zip.file('xl/workbook.xml')?.async('string');
+    const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
+    const sundaySheetPath = workbookXml && relsXml
+      ? resolveSundaySheetXmlPath(workbookXml, relsXml)
+      : null;
+
+    if (sundaySheetPath && zip.file(sundaySheetPath)) {
+      const parser = new DOMParser();
+      const sheetXml = await zip.file(sundaySheetPath).async('string');
+      const doc = parser.parseFromString(sheetXml, 'application/xml');
+      const cells = [...doc.getElementsByTagName('c')];
+      const a6 = cells.find(c => c.getAttribute('r') === 'A6');
+
+      if (a6) {
+        a6.removeAttribute('t');
+        [...a6.childNodes].forEach(node => a6.removeChild(node));
+        const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        const vEl = doc.createElementNS(ns, 'v');
+        vEl.textContent = String(serial);
+        a6.appendChild(vEl);
+        zip.file(sundaySheetPath, new XMLSerializer().serializeToString(doc));
+      }
+    }
+
+    if (zip.file('xl/calcChain.xml')) {
+      zip.remove('xl/calcChain.xml');
+    }
+
+    const outBlob = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(outBlob);
     const link = document.createElement('a');
     link.href = url;
     link.download = `ATIVIDADES_${targetDayKey}_${sheetName}.xlsx`;
     link.click();
     URL.revokeObjectURL(url);
-    showToast(`Planilha-modelo do Pátio (${sheetName} • ${targetDayKey}) baixada.`, 'success');
+    showToast(`Planilha-modelo (${sheetName} • semana ${sundayKey}) atualizada.`, 'success');
   } catch (err) {
-    console.warn('Falha ao baixar template-patio.xlsx, a usar fallback:', err);
+    console.warn('Falha ao atualizar template-patio.xlsx, a usar fallback:', err);
     await downloadOrdersXlsxFallback(summary, targetDayKey);
   }
 }
