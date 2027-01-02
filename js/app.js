@@ -1267,25 +1267,90 @@ function downloadOrdersCsv(dayOrders, targetDayKey) {
   showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 }
 
-function resolveSundaySheetXmlPath(workbookXml, relsXml) {
+function resolveSheetPathsByName(workbookXml, relsXml) {
   const parser = new DOMParser();
   const wbDoc = parser.parseFromString(workbookXml, 'application/xml');
   const relsDoc = parser.parseFromString(relsXml, 'application/xml');
 
-  const sheets = [...wbDoc.getElementsByTagName('sheet')];
-  const sundaySheet = sheets.find(s => s.getAttribute('name') === 'DOMINGO');
-  if (!sundaySheet) return null;
+  const relMap = new Map();
+  [...relsDoc.getElementsByTagName('Relationship')].forEach(r => {
+    const id = r.getAttribute('Id');
+    const rawTarget = (r.getAttribute('Target') || '').replace(/^\/+/, '');
+    const path = rawTarget.startsWith('xl/') ? rawTarget : `xl/${rawTarget}`;
+    if (id) relMap.set(id, path);
+  });
 
-  const rId =
-    sundaySheet.getAttribute('r:id') ||
-    sundaySheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+  const result = new Map();
+  [...wbDoc.getElementsByTagName('sheet')].forEach(s => {
+    const name = s.getAttribute('name');
+    const rId =
+      s.getAttribute('r:id') ||
+      s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+    if (name && relMap.has(rId)) {
+      result.set(name, relMap.get(rId));
+    }
+  });
+  return result;
+}
 
-  const rels = [...relsDoc.getElementsByTagName('Relationship')];
-  const rel = rels.find(r => r.getAttribute('Id') === rId);
-  if (!rel) return null;
+function forceFullCalcOnLoad(workbookXml) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(workbookXml, 'application/xml');
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 
-  const rawTarget = rel.getAttribute('Target').replace(/^\/+/, '');
-  return rawTarget.startsWith('xl/') ? rawTarget : `xl/${rawTarget}`;
+  let calcPr = doc.getElementsByTagName('calcPr')[0];
+  if (!calcPr) {
+    const wbEl = doc.getElementsByTagName('workbook')[0];
+    if (!wbEl) return workbookXml;
+    calcPr = doc.createElementNS(ns, 'calcPr');
+    wbEl.appendChild(calcPr);
+  }
+
+  calcPr.setAttribute('calcMode', 'auto');
+  calcPr.setAttribute('fullCalcOnLoad', '1');
+  calcPr.setAttribute('forceFullCalc', '1');
+  return new XMLSerializer().serializeToString(doc);
+}
+
+function updateSheetDateCell(sheetXml, serial, { forceOverwrite = false } = {}) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(sheetXml, 'application/xml');
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+
+  const cells = [...doc.getElementsByTagName('c')];
+  const candidateRefs = ['A6', 'B6', 'C6', 'A5', 'B5'];
+  const targetCell =
+    cells.find(c => c.getAttribute('r') === 'A6') ||
+    cells.find(c => {
+      const ref = c.getAttribute('r') || '';
+      if (!candidateRefs.includes(ref)) return false;
+      const v = c.getElementsByTagName('v')[0]?.textContent?.trim();
+      return v && /^\d{5}$/.test(v);
+    });
+
+  if (!targetCell) return { xml: sheetXml, updated: false };
+
+  const hasFormula = Boolean(targetCell.getElementsByTagName('f')[0]);
+  if (hasFormula && !forceOverwrite) {
+    return { xml: sheetXml, updated: false };
+  }
+
+  targetCell.removeAttribute('t');
+  [...targetCell.childNodes].forEach(node => {
+    if (node.nodeName !== 'f') targetCell.removeChild(node);
+  });
+
+  let vEl = targetCell.getElementsByTagName('v')[0];
+  if (!vEl) {
+    vEl = doc.createElementNS(ns, 'v');
+    targetCell.appendChild(vEl);
+  }
+  vEl.textContent = String(serial);
+
+  return {
+    xml: new XMLSerializer().serializeToString(doc),
+    updated: true
+  };
 }
 
 async function downloadOrdersXlsxFallback(summary, targetDayKey) {
@@ -1425,7 +1490,7 @@ async function downloadOrdersXlsxFallback(summary, targetDayKey) {
 async function downloadOrdersXlsx(summary, targetDayKey) {
   const sheetName = getPatioSheetName(targetDayKey);
   const sundayKey = getSundayDateKeyFor(targetDayKey);
-  const serial = sundayKey ? dateKeyToExcelSerial(sundayKey) : null;
+  const sundaySerial = sundayKey ? dateKeyToExcelSerial(sundayKey) : null;
 
   try {
     const response = await fetch('./assets/template-patio.xlsx');
@@ -1435,7 +1500,7 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
 
     const arrayBuffer = await response.arrayBuffer();
 
-    if (typeof JSZip === 'undefined' || serial === null) {
+    if (typeof JSZip === 'undefined' || sundaySerial === null) {
       const blob = new Blob([arrayBuffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       });
@@ -1452,25 +1517,27 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
     const zip = await JSZip.loadAsync(arrayBuffer);
     const workbookXml = await zip.file('xl/workbook.xml')?.async('string');
     const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
-    const sundaySheetPath = workbookXml && relsXml
-      ? resolveSundaySheetXmlPath(workbookXml, relsXml)
-      : null;
 
-    if (sundaySheetPath && zip.file(sundaySheetPath)) {
-      const parser = new DOMParser();
-      const sheetXml = await zip.file(sundaySheetPath).async('string');
-      const doc = parser.parseFromString(sheetXml, 'application/xml');
-      const cells = [...doc.getElementsByTagName('c')];
-      const a6 = cells.find(c => c.getAttribute('r') === 'A6');
+    if (workbookXml) {
+      zip.file('xl/workbook.xml', forceFullCalcOnLoad(workbookXml));
+    }
 
-      if (a6) {
-        a6.removeAttribute('t');
-        [...a6.childNodes].forEach(node => a6.removeChild(node));
-        const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
-        const vEl = doc.createElementNS(ns, 'v');
-        vEl.textContent = String(serial);
-        a6.appendChild(vEl);
-        zip.file(sundaySheetPath, new XMLSerializer().serializeToString(doc));
+    if (workbookXml && relsXml) {
+      const sheetPaths = resolveSheetPathsByName(workbookXml, relsXml);
+
+      for (let offset = 0; offset < PATIO_SHEET_BY_WEEKDAY.length; offset += 1) {
+        const daySheetName = PATIO_SHEET_BY_WEEKDAY[offset];
+        const sheetPath = sheetPaths.get(daySheetName);
+        if (!sheetPath || !zip.file(sheetPath)) continue;
+
+        const sheetXml = await zip.file(sheetPath).async('string');
+        const daySerial = sundaySerial + offset;
+        const { xml, updated } = updateSheetDateCell(sheetXml, daySerial, {
+          forceOverwrite: offset === 0
+        });
+        if (updated) {
+          zip.file(sheetPath, xml);
+        }
       }
     }
 
