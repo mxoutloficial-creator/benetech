@@ -1041,8 +1041,456 @@ window.handleDelete = async (id) => {
 };
 
 
+/* ==========================================================================
+   BLOCO 6 — EXPORTAÇÃO (WHATSAPP / CSV / EXCEL), REALTIME E INICIALIZAÇÃO
+   ========================================================================== */
+
+const filterDateInput = document.getElementById('filter-date');
+const btnXlsx = document.getElementById('btn-xlsx');
+
+const PATIO_SHEET_BY_WEEKDAY = [
+  'DOMINGO',
+  'SEGUNDA',
+  'TERÇA',
+  'QUARTA - Blendagem',
+  'QUINTA - ENVIO',
+  'SEXTA - Recebimento',
+  'SÁBADO'
+];
+
+const XLSX_STATUS_STYLES = {
+  entregue:   { bg: 'FF1E293B', fg: 'FFE2E8F0' },
+  aguardando: { bg: 'FF3B0764', fg: 'FFD8B4FE' },
+  pendente:   { bg: 'FF451A03', fg: 'FFFCD34D' },
+  concluida:  { bg: 'FF064E3B', fg: 'FF6EE7B7' }
+};
+
+function getPatioSheetName(targetDayKey) {
+  const [y, m, d] = String(targetDayKey).split('-').map(Number);
+  const dateObj = new Date(y, (m || 1) - 1, d || 1);
+  return PATIO_SHEET_BY_WEEKDAY[dateObj.getDay()] || 'SEGUNDA';
+}
+
+function getSundayDateKeyFor(targetDayKey) {
+  const [y, m, d] = String(targetDayKey).split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const dateObj = new Date(y, m - 1, d);
+  dateObj.setDate(dateObj.getDate() - dateObj.getDay());
+  return getLocalDateKey(dateObj);
+}
+
+function dateKeyToExcelSerial(dateKey) {
+  const [y, m, d] = String(dateKey).split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const utcDate = Date.UTC(y, m - 1, d);
+  const excelEpoch = Date.UTC(1899, 11, 30);
+  return Math.round((utcDate - excelEpoch) / 86400000);
+}
+
+function escapeCsvField(value) {
+  const text = String(value ?? '').replace(/\r?\n/g, ' ');
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function getLocalDateKey(dateInput = new Date()) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return 'sem-data';
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getExportTargetDayKey() {
+  if (filterDateInput && filterDateInput.value) {
+    return filterDateInput.value;
+  }
+  if (quickPeriodFilter === 'YESTERDAY') {
+    return getYesterdayKey();
+  }
+  return getLocalDateKey();
+}
+
+function buildDaySummary(orders, targetDayKey) {
+  const statusFilter = filterStatus ? filterStatus.value : 'ALL';
+
+  const dayOrders = orders.filter(o => {
+    const sameDay = getDateKey(getOrderDateValue(o)) === targetDayKey;
+    const matchStatus =
+      !statusFilter ||
+      statusFilter === 'ALL' ||
+      normalizeText(getEffectiveStatus(o.status)) === normalizeText(statusFilter);
+    return sameDay && matchStatus;
+  });
+
+  const completedCount = dayOrders.filter(o => isCompletedStatus(o.status)).length;
+  const deliveredCount = dayOrders.filter(
+    o => normalizeText(getEffectiveStatus(o.status)) === 'entregue'
+  ).length;
+  const openOrders = dayOrders.filter(o => !isDeliveredOrDoneStatus(o.status));
+
+  const byPerson = dayOrders.reduce((acc, os) => {
+    const person = normalizeTeamName(os.team);
+    if (!acc[person]) acc[person] = { open: [], done: [] };
+    if (isDeliveredOrDoneStatus(os.status)) {
+      acc[person].done.push(os);
+    } else {
+      acc[person].open.push(os);
+    }
+    return acc;
+  }, {});
+
+  const peopleWithOpen = Object.entries(byPerson).filter(([, g]) => g.open.length > 0);
+  const peopleAllDone = Object.entries(byPerson)
+    .filter(([, g]) => g.open.length === 0 && g.done.length > 0)
+    .map(([person]) => person);
+
+  return {
+    dayOrders,
+    completedCount,
+    deliveredCount,
+    openOrders,
+    peopleWithOpen,
+    peopleAllDone
+  };
+}
+
+function promptCsvDateFallback(orders, initialDateKey) {
+  return new Promise((resolve) => {
+    const existing = document.getElementById('csv-date-modal');
+    if (existing) existing.remove();
+
+    const availableDates = [...new Set(
+      orders
+        .map(o => getDateKey(getOrderDateValue(o)))
+        .filter(k => k && k !== 'sem-data')
+    )].sort((a, b) => b.localeCompare(a));
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'csv-date-modal';
+    backdrop.className = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4';
+
+    const suggestionsHtml = availableDates.slice(0, 5).map(dateKey => `
+      <button type="button" data-pick-date="${dateKey}"
+        class="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer">
+        ${formatDayLabel(dateKey)}
+      </button>
+    `).join('');
+
+    backdrop.innerHTML = `
+      <div class="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-4">
+        <div class="space-y-1">
+          <h3 class="text-sm font-bold text-amber-400">Nenhuma OS em ${formatDayLabel(initialDateKey)}</h3>
+          <p class="text-xs text-slate-300">Escolha outro dia para exportar:</p>
+        </div>
+
+        <input id="csv-fallback-date" type="date" value="${initialDateKey}"
+          class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-400" />
+
+        ${suggestionsHtml ? `
+          <div class="space-y-1.5">
+            <span class="block text-[11px] uppercase tracking-wider text-slate-400">Dias com OS recentes</span>
+            <div class="flex flex-wrap gap-1.5">${suggestionsHtml}</div>
+          </div>
+        ` : ''}
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="csv-fallback-cancel"
+            class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+            Cancelar
+          </button>
+          <button type="button" id="csv-fallback-confirm"
+            class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer">
+            Exportar dia
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+
+    const inputEl = backdrop.querySelector('#csv-fallback-date');
+
+    const cleanup = (value) => {
+      document.removeEventListener('keydown', onKeyDown);
+      backdrop.remove();
+      resolve(value);
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') cleanup(null);
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    backdrop.querySelector('#csv-fallback-cancel').addEventListener('click', () => cleanup(null));
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) cleanup(null);
+    });
+
+    backdrop.querySelectorAll('[data-pick-date]').forEach(btn => {
+      btn.addEventListener('click', () => cleanup(btn.dataset.pickDate));
+    });
+
+    backdrop.querySelector('#csv-fallback-confirm').addEventListener('click', () => {
+      cleanup(inputEl.value || null);
+    });
+  });
+}
+
+function downloadOrdersCsv(dayOrders, targetDayKey) {
+  const header = ['OS', 'Responsavel', 'Tipo', 'Descricao', 'Status', 'Observacao']
+    .map(escapeCsvField)
+    .join(';');
+
+  const rows = dayOrders.map(o =>
+    [
+      o.number,
+      normalizeTeamName(o.team),
+      o.priority,
+      o.desc || '',
+      getEffectiveStatus(o.status),
+      getExecutionNote(o)
+    ]
+      .map(escapeCsvField)
+      .join(';')
+  );
+
+  const blob = new Blob(['\uFEFF' + [header, ...rows].join('\r\n')], {
+    type: 'text/csv;charset=utf-8;'
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `controle_os_${targetDayKey}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
+}
+
+function resolveSheetPathsByName(workbookXml, relsXml) {
+  const parser = new DOMParser();
+  const wbDoc = parser.parseFromString(workbookXml, 'application/xml');
+  const relsDoc = parser.parseFromString(relsXml, 'application/xml');
+
+  const relMap = new Map();
+  [...relsDoc.getElementsByTagName('Relationship')].forEach(r => {
+    const id = r.getAttribute('Id');
+    const rawTarget = (r.getAttribute('Target') || '').replace(/^\/+/, '');
+    const path = rawTarget.startsWith('xl/') ? rawTarget : `xl/${rawTarget}`;
+    if (id) relMap.set(id, path);
+  });
+
+  const result = new Map();
+  [...wbDoc.getElementsByTagName('sheet')].forEach(s => {
+    const name = s.getAttribute('name');
+    const rId =
+      s.getAttribute('r:id') ||
+      s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+    if (name && relMap.has(rId)) {
+      result.set(name, relMap.get(rId));
+    }
+  });
+  return result;
+}
+
+function forceFullCalcOnLoad(workbookXml) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(workbookXml, 'application/xml');
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+
+  let calcPr = doc.getElementsByTagName('calcPr')[0];
+  if (!calcPr) {
+    const wbEl = doc.getElementsByTagName('workbook')[0];
+    if (!wbEl) return workbookXml;
+    calcPr = doc.createElementNS(ns, 'calcPr');
+    wbEl.appendChild(calcPr);
+  }
+
+  calcPr.setAttribute('calcMode', 'auto');
+  calcPr.setAttribute('fullCalcOnLoad', '1');
+  calcPr.setAttribute('forceFullCalc', '1');
+  return new XMLSerializer().serializeToString(doc);
+}
+
+function updateSheetDateCell(sheetXml, serial, { forceOverwrite = false } = {}) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(sheetXml, 'application/xml');
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+
+  const cells = [...doc.getElementsByTagName('c')];
+  const candidateRefs = ['A6', 'B6', 'C6', 'A5', 'B5'];
+  const targetCell =
+    cells.find(c => c.getAttribute('r') === 'A6') ||
+    cells.find(c => {
+      const ref = c.getAttribute('r') || '';
+      if (!candidateRefs.includes(ref)) return false;
+      const v = c.getElementsByTagName('v')[0]?.textContent?.trim();
+      return v && /^\d{5}$/.test(v);
+    });
+
+  if (!targetCell) return { xml: sheetXml, updated: false };
+
+  const hasFormula = Boolean(targetCell.getElementsByTagName('f')[0]);
+  if (hasFormula && !forceOverwrite) {
+    return { xml: sheetXml, updated: false };
+  }
+
+  targetCell.removeAttribute('t');
+  [...targetCell.childNodes].forEach(node => {
+    if (node.nodeName !== 'f') targetCell.removeChild(node);
+  });
+
+  let vEl = targetCell.getElementsByTagName('v')[0];
+  if (!vEl) {
+    vEl = doc.createElementNS(ns, 'v');
+    targetCell.appendChild(vEl);
+  }
+  vEl.textContent = String(serial);
+
+  return {
+    xml: new XMLSerializer().serializeToString(doc),
+    updated: true
+  };
+}
+
+async function downloadOrdersXlsxFallback(summary, targetDayKey) {
+  if (typeof ExcelJS === 'undefined') {
+    showToast('Biblioteca ExcelJS não carregada.', 'error');
+    return;
+  }
+
+  const {
+    dayOrders,
+    completedCount,
+    deliveredCount,
+    openOrders,
+    peopleWithOpen
+  } = summary;
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'BENETECH - Controle de OS';
+  wb.created = new Date();
+
+  const thinBorder = {
+    top: { style: 'thin', color: { argb: 'FF334155' } },
+    left: { style: 'thin', color: { argb: 'FF334155' } },
+    bottom: { style: 'thin', color: { argb: 'FF334155' } },
+    right: { style: 'thin', color: { argb: 'FF334155' } }
+  };
+
+  const wsResumo = wb.addWorksheet('Resumo Diário', { views: [{ showGridLines: true }] });
+  wsResumo.mergeCells('A1:D1');
+  const titleCell = wsResumo.getCell('A1');
+  titleCell.value = `CONTROLE OPERACIONAL DE OS — ${formatDayLabel(targetDayKey)}`;
+  titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  wsResumo.getRow(1).height = 28;
+
+  const kpis = [
+    ['Total do Dia', dayOrders.length, 'FF1E293B', 'FFF8FAFC'],
+    ['Concluídas', completedCount, 'FF064E3B', 'FF6EE7B7'],
+    ['Entregues', deliveredCount, 'FF1E3A8A', 'FF93C5FD'],
+    ['Em Aberto', openOrders.length, 'FF451A03', 'FFFCD34D']
+  ];
+
+  kpis.forEach(([label, val, bg, fg], idx) => {
+    const col = idx + 1;
+    const lblCell = wsResumo.getCell(3, col);
+    const valCell = wsResumo.getCell(4, col);
+    lblCell.value = label;
+    lblCell.font = { bold: true, size: 10, color: { argb: 'FFCBD5E1' } };
+    lblCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    lblCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    lblCell.border = thinBorder;
+
+    valCell.value = val;
+    valCell.font = { bold: true, size: 16, color: { argb: fg } };
+    valCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+    valCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    valCell.border = thinBorder;
+  });
+
+  const pendHeader = wsResumo.getRow(7);
+  pendHeader.values = ['Responsável / Equipe', 'Qtd. em Aberto', 'OS Pendentes', 'Observações'];
+  pendHeader.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  pendHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+
+  let rowIdx = 8;
+  if (peopleWithOpen.length === 0) {
+    wsResumo.mergeCells(`A${rowIdx}:D${rowIdx}`);
+    wsResumo.getCell(`A${rowIdx}`).value = 'Nenhuma OS pendente de entrega ou conclusão no dia.';
+  } else {
+    peopleWithOpen.forEach(([person, group]) => {
+      const notes = group.open
+        .map(o => (getExecutionNote(o) ? `${o.number}: ${getExecutionNote(o)}` : ''))
+        .filter(Boolean)
+        .join(' | ');
+      const r = wsResumo.getRow(rowIdx);
+      r.values = [person, group.open.length, group.open.map(o => o.number).join(', '), notes || '-'];
+      r.eachCell(c => {
+        c.border = thinBorder;
+        c.alignment = { vertical: 'top', wrapText: true };
+      });
+      rowIdx += 1;
+    });
+  }
+  wsResumo.columns = [{ width: 28 }, { width: 18 }, { width: 32 }, { width: 45 }];
+
+  const wsOs = wb.addWorksheet('Ordens de Serviço', { views: [{ state: 'frozen', ySplit: 1 }] });
+  wsOs.columns = [
+    { header: 'OS', key: 'number', width: 14 },
+    { header: 'Responsável / Equipe', key: 'team', width: 28 },
+    { header: 'Tipo', key: 'priority', width: 16 },
+    { header: 'Descrição', key: 'desc', width: 38 },
+    { header: 'Status', key: 'status', width: 18 },
+    { header: 'Observação', key: 'note', width: 36 }
+  ];
+  wsOs.autoFilter = 'A1:F1';
+
+  dayOrders.forEach((o, i) => {
+    const effectiveStatus = getEffectiveStatus(o.status);
+    const style = XLSX_STATUS_STYLES[normalizeText(effectiveStatus)] || XLSX_STATUS_STYLES.entregue;
+    const row = wsOs.addRow({
+      number: o.number,
+      team: normalizeTeamName(o.team),
+      priority: o.priority,
+      desc: o.desc || '-',
+      status: effectiveStatus,
+      note: getExecutionNote(o) || '-'
+    });
+    const zebraBg = i % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    row.eachCell((cell, colNumber) => {
+      cell.border = thinBorder;
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      if (colNumber === 5) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: style.bg } };
+        cell.font = { bold: true, color: { argb: style.fg } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+        cell.font = { color: { argb: 'FF0F172A' } };
+      }
+    });
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `controle_os_${targetDayKey}.xlsx`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast(`Modelo indisponível: exportação genérica (${targetDayKey}) gerada.`, 'info');
+}
+
 async function downloadOrdersXlsx(summary, targetDayKey) {
   const sheetName = getPatioSheetName(targetDayKey);
+  const sundayKey = getSundayDateKeyFor(targetDayKey);
+  const sundaySerial = sundayKey ? dateKeyToExcelSerial(sundayKey) : null;
 
   try {
     const response = await fetch('./assets/template-patio.xlsx');
@@ -1052,7 +1500,7 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
 
     const arrayBuffer = await response.arrayBuffer();
 
-    if (typeof JSZip === 'undefined') {
+    if (typeof JSZip === 'undefined' || sundaySerial === null) {
       const blob = new Blob([arrayBuffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       });
@@ -1068,9 +1516,29 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
 
     const zip = await JSZip.loadAsync(arrayBuffer);
     const workbookXml = await zip.file('xl/workbook.xml')?.async('string');
+    const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
 
     if (workbookXml) {
       zip.file('xl/workbook.xml', forceFullCalcOnLoad(workbookXml));
+    }
+
+    if (workbookXml && relsXml) {
+      const sheetPaths = resolveSheetPathsByName(workbookXml, relsXml);
+
+      for (let offset = 0; offset < PATIO_SHEET_BY_WEEKDAY.length; offset += 1) {
+        const daySheetName = PATIO_SHEET_BY_WEEKDAY[offset];
+        const sheetPath = sheetPaths.get(daySheetName);
+        if (!sheetPath || !zip.file(sheetPath)) continue;
+
+        const sheetXml = await zip.file(sheetPath).async('string');
+        const daySerial = sundaySerial + offset;
+        const { xml, updated } = updateSheetDateCell(sheetXml, daySerial, {
+          forceOverwrite: offset === 0
+        });
+        if (updated) {
+          zip.file(sheetPath, xml);
+        }
+      }
     }
 
     if (zip.file('xl/calcChain.xml')) {
@@ -1084,9 +1552,148 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
     link.download = `ATIVIDADES_${targetDayKey}_${sheetName}.xlsx`;
     link.click();
     URL.revokeObjectURL(url);
-    showToast(`Planilha-modelo (${sheetName} • ${targetDayKey}) baixada.`, 'success');
+    showToast(`Planilha-modelo (${sheetName} • semana ${sundayKey}) atualizada.`, 'success');
   } catch (err) {
-    console.warn('Falha ao baixar template-patio.xlsx, a usar fallback:', err);
+    console.warn('Falha ao atualizar template-patio.xlsx, a usar fallback:', err);
     await downloadOrdersXlsxFallback(summary, targetDayKey);
   }
+}
+
+btnWhatsapp.addEventListener('click', async () => {
+  if (!(await AuthService.isAdmin())) return;
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
+
+  const targetDayKey = getExportTargetDayKey();
+  const {
+    dayOrders,
+    completedCount,
+    deliveredCount,
+    openOrders,
+    peopleWithOpen,
+    peopleAllDone
+  } = buildDaySummary(orders, targetDayKey);
+
+  const labelDate = formatDayLabel(targetDayKey);
+  let msg = `*RESUMO OPERACIONAL DE OS (${labelDate})*\n`;
+  msg += `Total: ${dayOrders.length} | Concluídas: ${completedCount} | Entregues: ${deliveredCount} | Em aberto: ${openOrders.length}\n\n`;
+
+  msg += `*Quem ainda não entregou / tem pendência:*\n`;
+  if (peopleWithOpen.length === 0) {
+    msg += `- Nenhuma OS pendente de entrega/conclusão.\n`;
+  } else {
+    peopleWithOpen.forEach(([person, group]) => {
+      const items = group.open
+        .map(o => {
+          const note = getExecutionNote(o) ? ` (${getExecutionNote(o)})` : '';
+          return `${o.number} [${getEffectiveStatus(o.status)}]${note}`;
+        })
+        .join(', ');
+      msg += `- *${person}*: ${items}\n`;
+    });
+  }
+
+  if (peopleAllDone.length > 0) {
+    msg += `\n*Parabéns — OS entregues/concluídas sem pendências:*\n`;
+    msg += `- ${peopleAllDone.join(', ')}\n`;
+  }
+
+  try {
+    await navigator.clipboard.writeText(msg);
+    showToast(`Resumo de ${labelDate} copiado!`, 'success');
+  } catch (err) {
+    console.error('Erro ao copiar resumo:', err);
+    showToast('Não foi possível copiar automaticamente.', 'error');
+  }
+});
+
+btnCsv.addEventListener('click', async (e) => {
+  if (!(await AuthService.isAdmin())) return;
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
+
+  let targetDayKey = getExportTargetDayKey();
+  let { dayOrders } = buildDaySummary(orders, targetDayKey);
+
+  const forceDatePicker = Boolean(e?.shiftKey);
+
+  if (dayOrders.length === 0 || forceDatePicker) {
+    const chosenDate = await promptCsvDateFallback(orders, targetDayKey);
+    if (!chosenDate) return;
+
+    targetDayKey = chosenDate;
+    ({ dayOrders } = buildDaySummary(orders, targetDayKey));
+
+    if (dayOrders.length === 0) {
+      showToast(`Nenhuma OS encontrada em ${formatDayLabel(targetDayKey)}.`, 'info');
+      return;
+    }
+  }
+
+  downloadOrdersCsv(dayOrders, targetDayKey);
+});
+
+btnXlsx?.addEventListener('click', async () => {
+  if (!(await AuthService.isAdmin())) return;
+  const rawOrders = await StorageService.getAll();
+  const orders = await applyTimeBasedStatusRules(rawOrders);
+
+  const targetDayKey = getExportTargetDayKey();
+  const summary = buildDaySummary(orders, targetDayKey);
+
+  await downloadOrdersXlsx(summary, targetDayKey);
+});
+
+if (filterDateInput) {
+  filterDateInput.addEventListener('change', () => render({ force: true }));
+}
+
+searchInput.addEventListener('input', () => render({ force: true }));
+searchInput.addEventListener('focusout', () => {
+  if (pendingRender) {
+    pendingRender = false;
+    render();
+  }
+});
+filterStatus.addEventListener('change', () => render({ force: true }));
+
+function subscribeRealtimeUpdates() {
+  if (realtimeChannel || typeof db === 'undefined' || !navigator.onLine) return;
+
+  realtimeChannel = db
+    .channel('ordens_servico-realtime')
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ordens_servico'
+      },
+      async () => {
+        if (!(await AuthService.getUser()) || !(await AuthService.isAdmin())) return;
+        await render();
+      }
+    )
+    .subscribe();
+}
+
+async function initApp() {
+  const minSplashTime = new Promise(resolve => setTimeout(resolve, 1200));
+  try {
+    window.updateNetworkStatusBadge();
+    await Promise.all([syncAuthView(), minSplashTime]);
+    startFifteenHourScheduler();
+  } finally {
+    hideLoading(true);
+  }
+}
+
+initApp();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.error('Erro ao registrar Service Worker:', err);
+    });
+  });
 }
