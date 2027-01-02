@@ -1058,13 +1058,6 @@ const PATIO_SHEET_BY_WEEKDAY = [
   'SÁBADO'
 ];
 
-const PATIO_STATUS_ARGB = {
-  concluida:  'FF92D050', // Verde - Executadas
-  pendente:   'FFFF0000', // Vermelho - Não executadas
-  aguardando: 'FFFFFF00', // Amarelo - Em andamento
-  entregue:   'FF00B0F0'  // Azul - Entrega / desvio
-};
-
 const XLSX_STATUS_STYLES = {
   entregue:   { bg: 'FF1E293B', fg: 'FFE2E8F0' },
   aguardando: { bg: 'FF3B0764', fg: 'FFD8B4FE' },
@@ -1081,34 +1074,6 @@ function getPatioSheetName(targetDayKey) {
 function escapeCsvField(value) {
   const text = String(value ?? '').replace(/\r?\n/g, ' ');
   return `"${text.replace(/"/g, '""')}"`;
-}
-
-function escapeXmlText(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function colIndexToLetter(colIdx) {
-  let n = colIdx;
-  let letters = '';
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    letters = String.fromCharCode(65 + rem) + letters;
-    n = Math.floor((n - 1) / 26);
-  }
-  return letters;
-}
-
-function dateKeyToExcelSerial(targetDayKey) {
-  const [y, m, d] = String(targetDayKey).split('-').map(Number);
-  if (!y || !m || !d) return null;
-  const utcDate = Date.UTC(y, m - 1, d);
-  const excelEpoch = Date.UTC(1899, 11, 30);
-  return Math.round((utcDate - excelEpoch) / 86400000);
 }
 
 function getLocalDateKey(dateInput = new Date()) {
@@ -1286,111 +1251,6 @@ function downloadOrdersCsv(dayOrders, targetDayKey) {
   showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 }
 
-function resolveSheetXmlPath(workbookXml, relsXml, sheetName) {
-  const parser = new DOMParser();
-  const wbDoc = parser.parseFromString(workbookXml, 'application/xml');
-  const relsDoc = parser.parseFromString(relsXml, 'application/xml');
-
-  const sheets = [...wbDoc.getElementsByTagName('sheet')];
-  const targetSheet =
-    sheets.find(s => s.getAttribute('name') === sheetName) ||
-    sheets[1] ||
-    sheets[0];
-
-  if (!targetSheet) return null;
-
-  const rId =
-    targetSheet.getAttribute('r:id') ||
-    targetSheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
-
-  const rels = [...relsDoc.getElementsByTagName('Relationship')];
-  const rel = rels.find(r => r.getAttribute('Id') === rId);
-  if (!rel) return null;
-
-  const rawTarget = rel.getAttribute('Target').replace(/^\/+/, '');
-  return rawTarget.startsWith('xl/') ? rawTarget : `xl/${rawTarget}`;
-}
-
-function ensureStyleForFill(stylesXml, argb) {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(stylesXml, 'application/xml');
-  const fillsEl = doc.getElementsByTagName('fills')[0];
-  const cellXfsEl = doc.getElementsByTagName('cellXfs')[0];
-  if (!fillsEl || !cellXfsEl) return { stylesXml, styleIndexMap: {} };
-
-  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
-  const existingFills = [...fillsEl.getElementsByTagName('fill')];
-  let fillId = existingFills.findIndex(f => {
-    const fg = f.getElementsByTagName('fgColor')[0];
-    return fg && (fg.getAttribute('rgb') || '').toUpperCase() === argb.toUpperCase();
-  });
-
-  if (fillId === -1) {
-    const fillEl = doc.createElementNS(ns, 'fill');
-    const patternEl = doc.createElementNS(ns, 'patternFill');
-    patternEl.setAttribute('patternType', 'solid');
-    const fgEl = doc.createElementNS(ns, 'fgColor');
-    fgEl.setAttribute('rgb', argb);
-    const bgEl = doc.createElementNS(ns, 'bgColor');
-    bgEl.setAttribute('indexed', '64');
-    patternEl.appendChild(fgEl);
-    patternEl.appendChild(bgEl);
-    fillEl.appendChild(patternEl);
-    fillsEl.appendChild(fillEl);
-    fillId = existingFills.length;
-    fillsEl.setAttribute('count', String(fillsEl.getElementsByTagName('fill').length));
-  }
-
-  const baseXf = cellXfsEl.getElementsByTagName('xf')[0];
-  const newXf = baseXf ? baseXf.cloneNode(true) : doc.createElementNS(ns, 'xf');
-  newXf.setAttribute('fillId', String(fillId));
-  newXf.setAttribute('applyFill', '1');
-  cellXfsEl.appendChild(newXf);
-  const xfIndex = cellXfsEl.getElementsByTagName('xf').length - 1;
-  cellXfsEl.setAttribute('count', String(xfIndex + 1));
-
-  return {
-    stylesXml: new XMLSerializer().serializeToString(doc),
-    xfIndex
-  };
-}
-
-function setXmlCellValue(doc, ns, rowEl, ref, value, { isNumber = false, isDate = false, styleIndex = null } = {}) {
-  let cellEl = [...rowEl.getElementsByTagName('c')].find(c => c.getAttribute('r') === ref);
-  if (!cellEl) {
-    cellEl = doc.createElementNS(ns, 'c');
-    cellEl.setAttribute('r', ref);
-    rowEl.appendChild(cellEl);
-  }
-
-  if (styleIndex !== null && styleIndex !== undefined) {
-    cellEl.setAttribute('s', String(styleIndex));
-  }
-
-  [...cellEl.childNodes].forEach(node => {
-    if (node.nodeName !== 'f') cellEl.removeChild(node);
-  });
-
-  if (value === '' || value === null || value === undefined) {
-    cellEl.removeAttribute('t');
-    return;
-  }
-
-  if (isNumber || isDate) {
-    cellEl.removeAttribute('t');
-    const vEl = doc.createElementNS(ns, 'v');
-    vEl.textContent = String(value);
-    cellEl.appendChild(vEl);
-  } else {
-    cellEl.setAttribute('t', 'inlineStr');
-    const isEl = doc.createElementNS(ns, 'is');
-    const tEl = doc.createElementNS(ns, 't');
-    tEl.textContent = String(value);
-    isEl.appendChild(tEl);
-    cellEl.appendChild(isEl);
-  }
-}
-
 async function downloadOrdersXlsxFallback(summary, targetDayKey) {
   if (typeof ExcelJS === 'undefined') {
     showToast('Biblioteca ExcelJS não carregada.', 'error');
@@ -1526,11 +1386,6 @@ async function downloadOrdersXlsxFallback(summary, targetDayKey) {
 }
 
 async function downloadOrdersXlsx(summary, targetDayKey) {
-  if (typeof JSZip === 'undefined') {
-    await downloadOrdersXlsxFallback(summary, targetDayKey);
-    return;
-  }
-
   const sheetName = getPatioSheetName(targetDayKey);
 
   try {
@@ -1539,124 +1394,16 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
       throw new Error(`HTTP ${response.status}`);
     }
 
-    const arrayBuffer = await response.arrayBuffer();
-    const zip = await JSZip.loadAsync(arrayBuffer);
-
-    const workbookXml = await zip.file('xl/workbook.xml')?.async('string');
-    const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
-    const sheetPath = workbookXml && relsXml
-      ? resolveSheetXmlPath(workbookXml, relsXml, sheetName)
-      : null;
-
-    if (!sheetPath || !zip.file(sheetPath)) {
-      throw new Error(`Folha ${sheetName} não encontrada no ZIP.`);
-    }
-
-    const parser = new DOMParser();
-    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
-    const sheetXml = await zip.file(sheetPath).async('string');
-    const sheetDoc = parser.parseFromString(sheetXml, 'application/xml');
-
-    const isWeekendSheet = sheetName === 'DOMINGO' || sheetName === 'SÁBADO';
-    const colOs     = isWeekendSheet ? 1 : 2;
-    const colDesc   = isWeekendSheet ? 2 : 3;
-    const colTipo   = isWeekendSheet ? null : 4;
-    const colEquipe = isWeekendSheet ? 3 : 5;
-    const colMec    = isWeekendSheet ? 4 : 6;
-    const colHr     = isWeekendSheet ? 5 : 7;
-
-    // Registra estilos de preenchimento por status em xl/styles.xml sem alterar validações/fórmulas
-    let stylesXml = await zip.file('xl/styles.xml')?.async('string');
-    const statusStyleMap = {};
-    if (stylesXml) {
-      for (const [key, argb] of Object.entries(PATIO_STATUS_ARGB)) {
-        const res = ensureStyleForFill(stylesXml, argb);
-        stylesXml = res.stylesXml;
-        statusStyleMap[key] = res.xfIndex;
-      }
-      zip.file('xl/styles.xml', stylesXml);
-    }
-
-    const rowMap = new Map();
-    [...sheetDoc.getElementsByTagName('row')].forEach(r => {
-      rowMap.set(Number(r.getAttribute('r')), r);
-    });
-
-    const getOrCreateRow = (rNum) => {
-      if (rowMap.has(rNum)) return rowMap.get(rNum);
-      const sheetData = sheetDoc.getElementsByTagName('sheetData')[0];
-      const newRow = sheetDoc.createElementNS(ns, 'row');
-      newRow.setAttribute('r', String(rNum));
-      sheetData.appendChild(newRow);
-      rowMap.set(rNum, newRow);
-      return newRow;
-    };
-
-    if (sheetName === 'DOMINGO') {
-      const serial = dateKeyToExcelSerial(targetDayKey);
-      if (serial !== null) {
-        const r6 = getOrCreateRow(6);
-        setXmlCellValue(sheetDoc, ns, r6, 'A6', serial, { isDate: true });
-      }
-    }
-
-    let rowIdx = 12;
-    for (const os of summary.dayOrders) {
-      const rEl = getOrCreateRow(rowIdx);
-      const effectiveStatus = getEffectiveStatus(os.status);
-      const normStatus = normalizeText(effectiveStatus);
-      const note = getExecutionNote(os);
-      const descText = note ? `${os.desc || ''} — Obs: ${note}`.trim() : (os.desc || '');
-
-      const numericOs = Number(String(os.number).replace(/\D/g, ''));
-      const osVal = Number.isFinite(numericOs) && numericOs > 0 ? numericOs : os.number;
-      const osIsNum = typeof osVal === 'number';
-
-      const osRef = `${colIndexToLetter(colOs)}${rowIdx}`;
-      const descRef = `${colIndexToLetter(colDesc)}${rowIdx}`;
-      const equipeRef = `${colIndexToLetter(colEquipe)}${rowIdx}`;
-      const mecRef = `${colIndexToLetter(colMec)}${rowIdx}`;
-      const hrRef = `${colIndexToLetter(colHr)}${rowIdx}`;
-
-      setXmlCellValue(sheetDoc, ns, rEl, osRef, osVal, {
-        isNumber: osIsNum,
-        styleIndex: statusStyleMap[normStatus] ?? null
-      });
-      setXmlCellValue(sheetDoc, ns, rEl, descRef, descText);
-      if (colTipo) {
-        setXmlCellValue(sheetDoc, ns, rEl, `${colIndexToLetter(colTipo)}${rowIdx}`, os.priority || '');
-      }
-      setXmlCellValue(sheetDoc, ns, rEl, equipeRef, normalizeTeamName(os.team));
-
-      const mecCell = [...rEl.getElementsByTagName('c')].find(c => c.getAttribute('r') === mecRef);
-      if (!mecCell || !mecCell.getElementsByTagName('v')[0]) {
-        setXmlCellValue(sheetDoc, ns, rEl, mecRef, 1, { isNumber: true });
-      }
-      const hrCell = [...rEl.getElementsByTagName('c')].find(c => c.getAttribute('r') === hrRef);
-      if (!hrCell || !hrCell.getElementsByTagName('v')[0]) {
-        setXmlCellValue(sheetDoc, ns, rEl, hrRef, 0, { isNumber: true });
-      }
-
-      rowIdx += 1;
-    }
-
-    zip.file(sheetPath, new XMLSerializer().serializeToString(sheetDoc));
-
-    // Remove calcChain.xml para forçar recálculo limpo na abertura do Excel
-    if (zip.file('xl/calcChain.xml')) {
-      zip.remove('xl/calcChain.xml');
-    }
-
-    const outBlob = await zip.generateAsync({ type: 'blob' });
-    const url = URL.createObjectURL(outBlob);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = `ATIVIDADES_${targetDayKey}_${sheetName}.xlsx`;
     link.click();
     URL.revokeObjectURL(url);
-    showToast(`Planilha do Pátio (${sheetName} • ${targetDayKey}) exportada.`, 'success');
+    showToast(`Planilha-modelo do Pátio (${sheetName} • ${targetDayKey}) baixada.`, 'success');
   } catch (err) {
-    console.warn('Falha na injeção ZIP do template-patio.xlsx, a usar fallback:', err);
+    console.warn('Falha ao baixar template-patio.xlsx, a usar fallback:', err);
     await downloadOrdersXlsxFallback(summary, targetDayKey);
   }
 }
@@ -1735,26 +1482,13 @@ btnCsv.addEventListener('click', async (e) => {
   downloadOrdersCsv(dayOrders, targetDayKey);
 });
 
-btnXlsx?.addEventListener('click', async (e) => {
+btnXlsx?.addEventListener('click', async () => {
   if (!(await AuthService.isAdmin())) return;
   const rawOrders = await StorageService.getAll();
   const orders = await applyTimeBasedStatusRules(rawOrders);
 
-  let targetDayKey = getExportTargetDayKey();
-  let summary = buildDaySummary(orders, targetDayKey);
-
-  if (summary.dayOrders.length === 0 || Boolean(e?.shiftKey)) {
-    const chosenDate = await promptCsvDateFallback(orders, targetDayKey);
-    if (!chosenDate) return;
-
-    targetDayKey = chosenDate;
-    summary = buildDaySummary(orders, targetDayKey);
-
-    if (summary.dayOrders.length === 0) {
-      showToast(`Nenhuma OS encontrada em ${formatDayLabel(targetDayKey)}.`, 'info');
-      return;
-    }
-  }
+  const targetDayKey = getExportTargetDayKey();
+  const summary = buildDaySummary(orders, targetDayKey);
 
   await downloadOrdersXlsx(summary, targetDayKey);
 });
