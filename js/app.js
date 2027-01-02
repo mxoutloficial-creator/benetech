@@ -1318,9 +1318,9 @@ function updateSheetDateCell(sheetXml, serial, { forceOverwrite = false } = {}) 
   const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 
   const cells = [...doc.getElementsByTagName('c')];
-  const candidateRefs = ['A6', 'B6', 'C6', 'A5', 'B5'];
+  const candidateRefs = ['B6', 'C6', 'A5', 'B5'];
   const targetCell =
-    cells.find(c => c.getAttribute('r') === 'A6') ||
+    cells.find(c => c.getAttribute('r') === 'B6') ||
     cells.find(c => {
       const ref = c.getAttribute('r') || '';
       if (!candidateRefs.includes(ref)) return false;
