@@ -1048,12 +1048,35 @@ window.handleDelete = async (id) => {
 const filterDateInput = document.getElementById('filter-date');
 const btnXlsx = document.getElementById('btn-xlsx');
 
+const PATIO_SHEET_BY_WEEKDAY = [
+  'DOMINGO',
+  'SEGUNDA',
+  'TERÇA',
+  'QUARTA - Blendagem',
+  'QUINTA - ENVIO',
+  'SEXTA - Recebimento',
+  'SÁBADO'
+];
+
+const PATIO_STATUS_COLORS = {
+  concluida:  'FF92D050', // Verde - Executadas
+  pendente:   'FFFF0000', // Vermelho - Não executadas
+  aguardando: 'FFFFFF00', // Amarelo - Em andamento
+  entregue:   'FF00B0F0'  // Azul - Entrega / desvio
+};
+
 const XLSX_STATUS_STYLES = {
   entregue:   { bg: 'FF1E293B', fg: 'FFE2E8F0' },
   aguardando: { bg: 'FF3B0764', fg: 'FFD8B4FE' },
   pendente:   { bg: 'FF451A03', fg: 'FFFCD34D' },
   concluida:  { bg: 'FF064E3B', fg: 'FF6EE7B7' }
 };
+
+function getPatioSheetName(targetDayKey) {
+  const [y, m, d] = String(targetDayKey).split('-').map(Number);
+  const dateObj = new Date(y, (m || 1) - 1, d || 1);
+  return PATIO_SHEET_BY_WEEKDAY[dateObj.getDay()] || 'SEGUNDA';
+}
 
 function escapeCsvField(value) {
   const text = String(value ?? '').replace(/\r?\n/g, ' ');
@@ -1235,12 +1258,7 @@ function downloadOrdersCsv(dayOrders, targetDayKey) {
   showToast(`Planilha CSV (${targetDayKey}) exportada.`, 'success');
 }
 
-async function downloadOrdersXlsx(summary, targetDayKey) {
-  if (typeof ExcelJS === 'undefined') {
-    showToast('Biblioteca ExcelJS não carregada.', 'error');
-    return;
-  }
-
+async function downloadOrdersXlsxFallback(summary, targetDayKey) {
   const {
     dayOrders,
     completedCount,
@@ -1260,11 +1278,7 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
     right: { style: 'thin', color: { argb: 'FF334155' } }
   };
 
-  // --- Aba 1: Resumo Diário ---
-  const wsResumo = wb.addWorksheet('Resumo Diário', {
-    views: [{ showGridLines: true }]
-  });
-
+  const wsResumo = wb.addWorksheet('Resumo Diário', { views: [{ showGridLines: true }] });
   wsResumo.mergeCells('A1:D1');
   const titleCell = wsResumo.getCell('A1');
   titleCell.value = `CONTROLE OPERACIONAL DE OS — ${formatDayLabel(targetDayKey)}`;
@@ -1296,36 +1310,24 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
     valCell.alignment = { horizontal: 'center', vertical: 'middle' };
     valCell.border = thinBorder;
   });
-  wsResumo.getRow(3).height = 22;
-  wsResumo.getRow(4).height = 30;
-
-  wsResumo.getCell('A6').value = 'Pendências por Responsável';
-  wsResumo.getCell('A6').font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
 
   const pendHeader = wsResumo.getRow(7);
   pendHeader.values = ['Responsável / Equipe', 'Qtd. em Aberto', 'OS Pendentes', 'Observações'];
   pendHeader.font = { bold: true, color: { argb: 'FFFFFFFF' } };
   pendHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
-  pendHeader.height = 22;
 
   let rowIdx = 8;
   if (peopleWithOpen.length === 0) {
     wsResumo.mergeCells(`A${rowIdx}:D${rowIdx}`);
     wsResumo.getCell(`A${rowIdx}`).value = 'Nenhuma OS pendente de entrega ou conclusão no dia.';
-    rowIdx += 1;
   } else {
     peopleWithOpen.forEach(([person, group]) => {
       const notes = group.open
-        .map(o => getExecutionNote(o) ? `${o.number}: ${getExecutionNote(o)}` : '')
+        .map(o => (getExecutionNote(o) ? `${o.number}: ${getExecutionNote(o)}` : ''))
         .filter(Boolean)
         .join(' | ');
       const r = wsResumo.getRow(rowIdx);
-      r.values = [
-        person,
-        group.open.length,
-        group.open.map(o => o.number).join(', '),
-        notes || '-'
-      ];
+      r.values = [person, group.open.length, group.open.map(o => o.number).join(', '), notes || '-'];
       r.eachCell(c => {
         c.border = thinBorder;
         c.alignment = { vertical: 'top', wrapText: true };
@@ -1333,20 +1335,10 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
       rowIdx += 1;
     });
   }
+  wsResumo.columns = [{ width: 28 }, { width: 18 }, { width: 32 }, { width: 45 }];
 
-  wsResumo.columns = [
-    { width: 28 },
-    { width: 18 },
-    { width: 32 },
-    { width: 45 }
-  ];
-
-  // --- Aba 2: Ordens de Serviço ---
-  const wsOs = wb.addWorksheet('Ordens de Serviço', {
-    views: [{ state: 'frozen', ySplit: 1 }]
-  });
-
-  const columns = [
+  const wsOs = wb.addWorksheet('Ordens de Serviço', { views: [{ state: 'frozen', ySplit: 1 }] });
+  wsOs.columns = [
     { header: 'OS', key: 'number', width: 14 },
     { header: 'Responsável / Equipe', key: 'team', width: 28 },
     { header: 'Tipo', key: 'priority', width: 16 },
@@ -1354,20 +1346,11 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
     { header: 'Status', key: 'status', width: 18 },
     { header: 'Observação', key: 'note', width: 36 }
   ];
-  wsOs.columns = columns;
   wsOs.autoFilter = 'A1:F1';
-
-  const headerRow = wsOs.getRow(1);
-  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
-  headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
-  headerRow.height = 24;
 
   dayOrders.forEach((o, i) => {
     const effectiveStatus = getEffectiveStatus(o.status);
-    const normStatus = normalizeText(effectiveStatus);
-    const style = XLSX_STATUS_STYLES[normStatus] || XLSX_STATUS_STYLES.entregue;
-
+    const style = XLSX_STATUS_STYLES[normalizeText(effectiveStatus)] || XLSX_STATUS_STYLES.entregue;
     const row = wsOs.addRow({
       number: o.number,
       team: normalizeTeamName(o.team),
@@ -1376,7 +1359,6 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
       status: effectiveStatus,
       note: getExecutionNote(o) || '-'
     });
-
     const zebraBg = i % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
     row.eachCell((cell, colNumber) => {
       cell.border = thinBorder;
@@ -1402,7 +1384,101 @@ async function downloadOrdersXlsx(summary, targetDayKey) {
   link.download = `controle_os_${targetDayKey}.xlsx`;
   link.click();
   URL.revokeObjectURL(url);
-  showToast(`Planilha Excel (${targetDayKey}) exportada.`, 'success');
+  showToast(`Modelo indisponível: exportação genérica (${targetDayKey}) gerada.`, 'info');
+}
+
+async function downloadOrdersXlsx(summary, targetDayKey) {
+  if (typeof ExcelJS === 'undefined') {
+    showToast('Biblioteca ExcelJS não carregada.', 'error');
+    return;
+  }
+
+  const sheetName = getPatioSheetName(targetDayKey);
+
+  try {
+    const response = await fetch('./assets/template-patio.xlsx');
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(arrayBuffer);
+
+    const ws = wb.getWorksheet(sheetName) || wb.worksheets[1] || wb.worksheets[0];
+    if (!ws) {
+      throw new Error('Folha do modelo não encontrada.');
+    }
+
+    const isWeekendSheet = sheetName === 'DOMINGO' || sheetName === 'SÁBADO';
+    const colReprog = isWeekendSheet ? null : 1;
+    const colOs     = isWeekendSheet ? 1 : 2;
+    const colDesc   = isWeekendSheet ? 2 : 3;
+    const colTipo   = isWeekendSheet ? null : 4;
+    const colEquipe = isWeekendSheet ? 3 : 5;
+    const colMec    = isWeekendSheet ? 4 : 6;
+    const colHr     = isWeekendSheet ? 5 : 7;
+    const colHh     = isWeekendSheet ? 6 : 8;
+
+    // Atualiza apenas DOMINGO!A6 (as demais folhas usam fórmula encadeada =...+1)
+    if (sheetName === 'DOMINGO') {
+      const [y, m, d] = targetDayKey.split('-').map(Number);
+      if (y && m && d) {
+        ws.getCell('A6').value = new Date(y, m - 1, d);
+      }
+    }
+
+    let rowIdx = 12;
+    for (const os of summary.dayOrders) {
+      const effectiveStatus = getEffectiveStatus(os.status);
+      const normStatus = normalizeText(effectiveStatus);
+      const statusColor = PATIO_STATUS_COLORS[normStatus] || 'FFFFFFFF';
+      const note = getExecutionNote(os);
+
+      if (colReprog) ws.getCell(rowIdx, colReprog).value = '';
+      // Converte para número quando possível para ativar ISNUMBER() na fórmula de HH
+      const numericOs = Number(String(os.number).replace(/\D/g, ''));
+      ws.getCell(rowIdx, colOs).value = Number.isFinite(numericOs) && numericOs > 0 ? numericOs : os.number;
+      ws.getCell(rowIdx, colDesc).value = note ? `${os.desc || ''} — Obs: ${note}`.trim() : (os.desc || '');
+      if (colTipo) ws.getCell(rowIdx, colTipo).value = os.priority || '';
+      ws.getCell(rowIdx, colEquipe).value = normalizeTeamName(os.team);
+
+      const mecCell = ws.getCell(rowIdx, colMec);
+      const hrCell = ws.getCell(rowIdx, colHr);
+      if (typeof mecCell.value !== 'number') mecCell.value = 1;
+      if (typeof hrCell.value !== 'number') hrCell.value = 0;
+
+      ws.getCell(rowIdx, colOs).fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: statusColor }
+      };
+
+      const hhCell = ws.getCell(rowIdx, colHh);
+      const hasFormula = hhCell.value && typeof hhCell.value === 'object' && 'formula' in hhCell.value;
+      if (!hasFormula) {
+        const osAddr = ws.getCell(rowIdx, colOs).address;
+        hhCell.value = { formula: `IF(ISNUMBER($${osAddr}),${mecCell.address}*${hrCell.address}," ")` };
+      }
+
+      rowIdx += 1;
+    }
+
+    const outBuffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([outBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ATIVIDADES_${targetDayKey}_${sheetName}.xlsx`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(`Planilha do Pátio (${sheetName} • ${targetDayKey}) exportada.`, 'success');
+  } catch (err) {
+    console.warn('Falha ao carregar template-patio.xlsx, a usar fallback:', err);
+    await downloadOrdersXlsxFallback(summary, targetDayKey);
+  }
 }
 
 btnWhatsapp.addEventListener('click', async () => {
